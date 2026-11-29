@@ -40,10 +40,14 @@ const EVENT_NAMES: Record<ServerEvent['event'], true> = {
 const STORE_ONLY: ReadonlySet<ServerEvent['event']> = new Set(['meter_raw', 'patch', 'measure']);
 
 const label = { name: 'Vocal', color: '#06B6D4' };
-const plug = {
+const plugBase = {
   enabled: true, kind: 'shelly_rpc', host: 'plug.example', switch_id: 0, on_url: '', off_url: '',
-  warmup_ms: 2000, off_delay_ms: 300, timeout_ms: 2000,
+  username: 'admin', warmup_ms: 2000, off_delay_ms: 300, timeout_ms: 2000,
 } as const;
+/** Sent: the password is write-only. */
+const plugIn = { ...plugBase, password: 'secret' };
+/** Received: only whether one is saved. */
+const plug = { ...plugBase, has_password: true };
 const osc = { listen: '127.0.0.1:9000', targets: ['192.0.2.10:9001'] };
 
 /** The commands this client sends, typed by protocol.ts, in the vectors' order. */
@@ -57,7 +61,7 @@ const TYPED_COMMANDS: Command[] = [
   { cmd: 'measure_start' },
   { cmd: 'measure_stop' },
   { cmd: 'power', channel: 'main', on: false },
-  { cmd: 'set_speaker_plug', settings: plug },
+  { cmd: 'set_speaker_plug', settings: plugIn },
   { cmd: 'test_speaker_plug', on: true },
   { cmd: 'set_osc_settings', settings: osc },
   { cmd: 'set_return_level', channel: 'phones', db: -24 },

@@ -9,6 +9,13 @@
 //!   `http://` only, no redirect, the answer is read up to its status line and headers (8 KiB at
 //!   most). The server is told where to send requests, so every resolved address must be on the
 //!   local network ([`is_local_addr`], the *fence*), at save time and again before each send.
+//! - Optional login ([`auth`]): when the plug answers `401` and a password is saved, the same
+//!   `GET` is sent once more, on a new connection, with a Digest (or, except for Shelly RPC,
+//!   Basic) `Authorization`. Credentials never go out before a challenge, nor after a redirect.
+//!   The password is write-only toward clients: events carry [`SpeakerPlugView`]
+//!   (`has_password`), never the password itself.
+
+pub mod auth;
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -37,6 +44,10 @@ pub const MAX_URL_LEN: usize = 2048;
 pub const MAX_HOST_LEN: usize = 253;
 /// Longest label of a host name.
 const MAX_LABEL_LEN: usize = 63;
+/// Longest user name and password.
+pub const MAX_CREDENTIAL_LEN: usize = 128;
+/// User name of a Shelly Gen2+ (fixed by the device), used when `username` is empty.
+pub const SHELLY_RPC_USER: &str = "admin";
 
 /// Plug type (a preset of URLs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -51,8 +62,10 @@ pub enum PlugKind {
     Custom,
 }
 
-/// Speaker plug settings (JSON contract: IOS-PLAN §5.2b, ARCHITECTURE §3.5).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Speaker plug settings (JSON contract: IOS-PLAN §5.2b, ARCHITECTURE §3.5). This is what is
+/// stored (`speaker-plug.json`, `[speaker_plug]`) and what `set_speaker_plug` carries; what is
+/// sent back to clients is [`SpeakerPlugView`], without the password.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SpeakerPlugSettings {
     pub enabled: bool,
@@ -64,6 +77,47 @@ pub struct SpeakerPlugSettings {
     pub on_url: String,
     /// `custom` only.
     pub off_url: String,
+    /// Login for the plug's HTTP authentication; `""` means `admin` for `shelly_rpc`.
+    pub username: String,
+    /// Write-only. Stored: `None` (or `""`) = no authentication. In `set_speaker_plug`:
+    /// omitted or `null` keeps the saved one (for the same plug address), `""` clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    pub warmup_ms: u32,
+    pub off_delay_ms: u32,
+    pub timeout_ms: u32,
+}
+
+impl std::fmt::Debug for SpeakerPlugSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpeakerPlugSettings")
+            .field("enabled", &self.enabled)
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("switch_id", &self.switch_id)
+            .field("on_url", &self.on_url)
+            .field("off_url", &self.off_url)
+            .field("username", &self.username)
+            .field("has_password", &self.has_password())
+            .field("warmup_ms", &self.warmup_ms)
+            .field("off_delay_ms", &self.off_delay_ms)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
+}
+
+/// The settings as clients see them: everything but the password, which is only reported as
+/// `has_password`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakerPlugView {
+    pub enabled: bool,
+    pub kind: PlugKind,
+    pub host: String,
+    pub switch_id: u8,
+    pub on_url: String,
+    pub off_url: String,
+    pub username: String,
+    pub has_password: bool,
     pub warmup_ms: u32,
     pub off_delay_ms: u32,
     pub timeout_ms: u32,
@@ -78,6 +132,8 @@ impl Default for SpeakerPlugSettings {
             switch_id: 0,
             on_url: String::new(),
             off_url: String::new(),
+            username: String::new(),
+            password: None,
             warmup_ms: 2000,
             off_delay_ms: 300,
             timeout_ms: 2000,
@@ -140,7 +196,100 @@ impl SpeakerPlugSettings {
                 return Err(format!("{what} must not contain control characters"));
             }
         }
+        // CR, LF and NUL would break the header; the other control characters have no use.
+        for (text, what) in [
+            (self.username.as_str(), "user name"),
+            (self.password.as_deref().unwrap_or_default(), "password"),
+        ] {
+            if text.chars().count() > MAX_CREDENTIAL_LEN {
+                return Err(format!(
+                    "{what} is longer than {MAX_CREDENTIAL_LEN} characters"
+                ));
+            }
+            if text.chars().any(char::is_control) {
+                return Err(format!(
+                    "{what} must not contain control characters (line breaks, NUL)"
+                ));
+            }
+        }
+        if self.username.contains(':') {
+            return Err("user name must not contain ':'".into());
+        }
         Ok(())
+    }
+
+    /// A password is saved.
+    pub fn has_password(&self) -> bool {
+        self.password.as_deref().is_some_and(|p| !p.is_empty())
+    }
+
+    /// User name sent to the plug: `admin` for an empty one on `shelly_rpc`.
+    pub fn effective_username(&self) -> &str {
+        if self.username.is_empty() && self.kind == PlugKind::ShellyRpc {
+            SHELLY_RPC_USER
+        } else {
+            &self.username
+        }
+    }
+
+    /// What clients see.
+    pub fn view(&self) -> SpeakerPlugView {
+        SpeakerPlugView {
+            enabled: self.enabled,
+            kind: self.kind,
+            host: self.host.clone(),
+            switch_id: self.switch_id,
+            on_url: self.on_url.clone(),
+            off_url: self.off_url.clone(),
+            username: self.username.clone(),
+            has_password: self.has_password(),
+            warmup_ms: self.warmup_ms,
+            off_delay_ms: self.off_delay_ms,
+            timeout_ms: self.timeout_ms,
+        }
+    }
+
+    /// Where requests go (`host[:port]` of each URL, lower case), to tell whether a saved
+    /// password belongs to the same plug.
+    fn addresses(&self) -> Vec<String> {
+        let mut out: Vec<String> = if self.kind == PlugKind::Custom {
+            [&self.on_url, &self.off_url]
+                .iter()
+                .map(|u| parse_url(u).map_or_else(|_| (*u).clone(), |t| t.authority))
+                .collect()
+        } else {
+            vec![self.host.clone()]
+        };
+        for a in &mut out {
+            a.make_ascii_lowercase();
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// `set_speaker_plug` semantics for the password, against the settings in force:
+    /// `None` keeps the saved password as long as the plug address is the same (a password is
+    /// never handed to a host it was not typed for), `Some("")` clears it, anything else
+    /// replaces it. The result stores `None` for no password.
+    pub fn with_password_from(mut self, previous: &SpeakerPlugSettings) -> Self {
+        self.password = match self.password.take() {
+            None if self.addresses() == previous.addresses() => previous.password.clone(),
+            None => None,
+            Some(p) => Some(p),
+        }
+        .filter(|p| !p.is_empty());
+        self
+    }
+
+    /// Credentials for the requests, when a password is saved.
+    fn credentials(&self) -> Option<auth::Credentials<'_>> {
+        let password = self.password.as_deref().filter(|p| !p.is_empty())?;
+        Some(auth::Credentials {
+            username: self.effective_username(),
+            password,
+            allow_basic: self.kind != PlugKind::ShellyRpc,
+        })
     }
 
     /// Full validation for saving: text, ranges, and buildable URLs when enabled.
@@ -390,6 +539,23 @@ pub async fn check_fence(s: &SpeakerPlugSettings) -> Result<(), String> {
         .map_err(|_| "name lookup timed out".to_owned())?
 }
 
+/// `WWW-Authenticate` values of an answer's headers (as far as they were read).
+fn www_authenticate(buf: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(buf);
+    text.split("\r\n\r\n")
+        .next()
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("www-authenticate")
+                .then(|| value.trim().to_owned())
+        })
+        .collect()
+}
+
 /// Status code of an HTTP/1.x answer (only its first line is read).
 fn parse_status(buf: &[u8]) -> Result<u16, String> {
     let line_end = buf
@@ -411,13 +577,52 @@ fn parse_status(buf: &[u8]) -> Result<u16, String> {
 /// `GET url`: `Ok(status)` for a 2xx answer, an explanation otherwise. Plain HTTP, no redirect,
 /// body ignored, fenced, `timeout` for everything (name lookup included).
 pub async fn http_get(url: &str, timeout: Duration) -> Result<u16, String> {
-    tokio::time::timeout(timeout, http_get_inner(url))
+    http_get_auth(url, None, timeout).await
+}
+
+/// [`http_get`] that answers a `401` challenge once with `creds` (a second request, on a new
+/// connection, to the same URL). Without `creds` a `401` is an error.
+pub async fn http_get_auth(
+    url: &str,
+    creds: Option<auth::Credentials<'_>>,
+    timeout: Duration,
+) -> Result<u16, String> {
+    tokio::time::timeout(timeout, http_get_inner(url, creds))
         .await
         .map_err(|_| "no answer (timeout)".to_owned())?
 }
 
-async fn http_get_inner(url: &str) -> Result<u16, String> {
+async fn http_get_inner(url: &str, creds: Option<auth::Credentials<'_>>) -> Result<u16, String> {
     let t = parse_url(url)?;
+    let (status, head) = request_once(&t, None).await?;
+    if status != 401 {
+        return judge(status);
+    }
+    let Some(creds) = creds else {
+        return Err("HTTP 401 (the plug needs a user name and password)".into());
+    };
+    let challenges = auth::parse_challenges(www_authenticate(&head).iter().map(String::as_str));
+    let header = auth::authorization(&challenges, &creds, &t.path, &auth::new_cnonce())
+        .map_err(|e| format!("HTTP 401: {e}"))?;
+    match request_once(&t, Some(&header)).await? {
+        (401, _) => Err("HTTP 401 (wrong user name or password)".into()),
+        (status, _) => judge(status),
+    }
+}
+
+/// `Ok` for 2xx, an explanation otherwise.
+fn judge(status: u16) -> Result<u16, String> {
+    if (200..300).contains(&status) {
+        Ok(status)
+    } else if (300..400).contains(&status) {
+        Err(format!("HTTP {status} (redirects are not followed)"))
+    } else {
+        Err(format!("HTTP {status}"))
+    }
+}
+
+/// One `GET` on a fresh connection: the status and the bytes read (status line and headers).
+async fn request_once(t: &Target, authorization: Option<&str>) -> Result<(u16, Vec<u8>), String> {
     // Belt and braces: nothing but visible ASCII may reach the hand-written request.
     if !t
         .path
@@ -440,8 +645,17 @@ async fn http_get_inner(url: &str) -> Result<u16, String> {
         }
     }
     let mut stream = stream.ok_or_else(|| format!("cannot connect: {last}"))?;
+    // The header value is built from text refused if it holds control characters; checked
+    // again here.
+    let auth_line = match authorization {
+        Some(h) if h.chars().any(char::is_control) => {
+            return Err("credentials contain characters that cannot be sent".into())
+        }
+        Some(h) => format!("Authorization: {h}\r\n"),
+        None => String::new(),
+    };
     let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: cuemix-web/{}\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: cuemix-web/{}\r\nAccept: */*\r\n{auth_line}Connection: close\r\n\r\n",
         t.path,
         t.authority,
         env!("CARGO_PKG_VERSION")
@@ -463,21 +677,19 @@ async fn http_get_inner(url: &str) -> Result<u16, String> {
         buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
     }
     buf.truncate(MAX_RESPONSE_BYTES);
-    let status = parse_status(&buf)?;
-    if (200..300).contains(&status) {
-        Ok(status)
-    } else if (300..400).contains(&status) {
-        Err(format!("HTTP {status} (redirects are not followed)"))
-    } else {
-        Err(format!("HTTP {status}"))
-    }
+    Ok((parse_status(&buf)?, buf))
 }
 
 /// Switch the plug: `Ok("HTTP 200")` or the reason it failed.
 pub async fn send_switch(settings: &SpeakerPlugSettings, on: bool) -> Result<String, String> {
     let urls = build_urls(settings)?;
     let url = if on { &urls.on } else { &urls.off };
-    let status = http_get(url, Duration::from_millis(u64::from(settings.timeout_ms))).await?;
+    let status = http_get_auth(
+        url,
+        settings.credentials(),
+        Duration::from_millis(u64::from(settings.timeout_ms)),
+    )
+    .await?;
     Ok(format!("HTTP {status}"))
 }
 
@@ -521,7 +733,8 @@ pub async fn save_settings(path: &Path, settings: &SpeakerPlugSettings) -> Resul
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    crate::presets::write_atomic(path, &serde_json::to_vec_pretty(settings)?).await
+    // It may hold the plug's password: readable by the service user only.
+    crate::presets::write_atomic_private(path, &serde_json::to_vec_pretty(settings)?).await
 }
 
 #[cfg(test)]
@@ -835,6 +1048,238 @@ mod tests {
         );
     }
 
+    /// HTTP server answering its n-th connection with `replies[n]` (the last one after that),
+    /// sending each received request on the channel.
+    async fn serve_seq(
+        replies: Vec<&'static [u8]>,
+    ) -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut n = 0;
+            while let Ok((mut s, _)) = listener.accept().await {
+                let reply = replies[n.min(replies.len() - 1)];
+                n += 1;
+                let mut buf = vec![0u8; 4096];
+                let mut got = 0;
+                while !buf[..got].windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf[got..]).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got += n,
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&buf[..got]).into_owned());
+                let _ = s.write_all(reply).await;
+                let _ = s.shutdown().await;
+            }
+        });
+        (addr, rx)
+    }
+
+    const SHELLY_401: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nWWW-Authenticate: Digest qop=\"auth\", realm=\"shellyplus1pm-a8032ab12345\", nonce=\"1700000001\", algorithm=SHA-256\r\nConnection: close\r\n\r\n";
+    const OK_200: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+    fn header<'a>(req: &'a str, name: &str) -> Option<&'a str> {
+        req.lines().find_map(|l| {
+            let (n, v) = l.split_once(':')?;
+            n.eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+    }
+
+    #[tokio::test]
+    async fn a_shelly_digest_challenge_is_answered_once() {
+        let (addr, mut rx) = serve_seq(vec![SHELLY_401, OK_200]).await;
+        let s = SpeakerPlugSettings {
+            enabled: true,
+            kind: PlugKind::ShellyRpc,
+            host: format!("127.0.0.1:{}", addr.port()),
+            password: Some("s3cret".into()),
+            ..SpeakerPlugSettings::default()
+        };
+        assert_eq!(send_switch(&s, true).await, Ok("HTTP 200".to_owned()));
+        let first = rx.recv().await.unwrap();
+        assert_eq!(
+            header(&first, "authorization"),
+            None,
+            "nothing before a challenge"
+        );
+        let second = rx.recv().await.unwrap();
+        assert!(second.starts_with("GET /rpc/Switch.Set?id=0&on=true HTTP/1.1\r\n"));
+        let auth = header(&second, "authorization").unwrap();
+        assert!(!auth.contains("s3cret"), "{auth}");
+        let params = auth::parse_challenges([auth]);
+        assert_eq!(params.len(), 1);
+        let p = |k: &str| {
+            params[0]
+                .params
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(params[0].scheme, "digest");
+        assert_eq!(p("username"), "admin", "the Shelly user by default");
+        assert_eq!(p("realm"), "shellyplus1pm-a8032ab12345");
+        assert_eq!(p("nonce"), "1700000001");
+        assert_eq!(p("uri"), "/rpc/Switch.Set?id=0&on=true");
+        assert_eq!((p("nc").as_str(), p("qop").as_str()), ("00000001", "auth"));
+        assert_eq!(p("algorithm"), "SHA-256");
+        let cnonce = p("cnonce");
+        assert!(cnonce.len() >= 16);
+        let expected = auth::digest_response(&auth::DigestInput {
+            algorithm: auth::Algorithm::Sha256,
+            sess: false,
+            username: "admin",
+            realm: "shellyplus1pm-a8032ab12345",
+            password: "s3cret",
+            method: "GET",
+            uri: "/rpc/Switch.Set?id=0&on=true",
+            nonce: "1700000001",
+            cnonce: &cnonce,
+            nc: "00000001",
+            qop: Some("auth"),
+        });
+        assert_eq!(p("response"), expected);
+    }
+
+    #[tokio::test]
+    async fn auth_failures_are_explained() {
+        let base = |addr: SocketAddr| SpeakerPlugSettings {
+            enabled: true,
+            kind: PlugKind::ShellyRpc,
+            host: format!("127.0.0.1:{}", addr.port()),
+            ..SpeakerPlugSettings::default()
+        };
+        // No password saved: one request, no credentials.
+        let (addr, mut rx) = serve_seq(vec![SHELLY_401, OK_200]).await;
+        let err = send_switch(&base(addr), true).await.unwrap_err();
+        assert!(err.contains("401") && err.contains("password"), "{err}");
+        assert_eq!(header(&rx.recv().await.unwrap(), "authorization"), None);
+        assert!(rx.try_recv().is_err(), "a single request");
+        // Wrong password: the second 401 is the answer (no third try).
+        let (addr, mut rx) = serve_seq(vec![SHELLY_401]).await;
+        let s = SpeakerPlugSettings {
+            password: Some("nope".into()),
+            ..base(addr)
+        };
+        let err = send_switch(&s, true).await.unwrap_err();
+        assert!(err.contains("wrong user name or password"), "{err}");
+        rx.recv().await.unwrap();
+        rx.recv().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(rx.try_recv().is_err(), "two requests at most");
+        // A Basic challenge is not a Shelly RPC one: refused, nothing sent.
+        let basic: &'static [u8] =
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\r\n";
+        let (addr, mut rx) = serve_seq(vec![basic, OK_200]).await;
+        let s = SpeakerPlugSettings {
+            password: Some("pw".into()),
+            ..base(addr)
+        };
+        let err = send_switch(&s, true).await.unwrap_err();
+        assert!(err.contains("Basic"), "{err}");
+        rx.recv().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(rx.try_recv().is_err());
+        // ...but it is what a Tasmota may ask for.
+        let (addr, mut rx) = serve_seq(vec![basic, OK_200]).await;
+        let s = SpeakerPlugSettings {
+            kind: PlugKind::Tasmota,
+            username: "admin".into(),
+            password: Some("pw".into()),
+            ..base(addr)
+        };
+        assert_eq!(send_switch(&s, true).await, Ok("HTTP 200".to_owned()));
+        rx.recv().await.unwrap();
+        let second = rx.recv().await.unwrap();
+        assert_eq!(header(&second, "authorization"), Some("Basic YWRtaW46cHc="));
+        // A redirect is never followed, so no credentials go anywhere else.
+        let redirect: &'static [u8] =
+            b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\n\r\n";
+        let (addr, mut rx) = serve_seq(vec![redirect, SHELLY_401]).await;
+        let s = SpeakerPlugSettings {
+            password: Some("pw".into()),
+            ..base(addr)
+        };
+        let err = send_switch(&s, true).await.unwrap_err();
+        assert!(err.contains("redirect"), "{err}");
+        assert_eq!(header(&rx.recv().await.unwrap(), "authorization"), None);
+    }
+
+    #[test]
+    fn credentials_are_validated_and_never_printed() {
+        let with = |f: fn(&mut SpeakerPlugSettings)| {
+            let mut s = SpeakerPlugSettings::default();
+            f(&mut s);
+            s.validate_text().is_err() && s.validate().is_err()
+        };
+        assert!(with(|s| s.username = "ad\rmin".into()));
+        assert!(with(|s| s.username = "ad\nmin".into()));
+        assert!(with(|s| s.username = "ad\0min".into()));
+        assert!(with(|s| s.username = "a:b".into()));
+        assert!(with(|s| s.password = Some("p\r\nX: 1".into())));
+        assert!(with(|s| s.password = Some("p\0".into())));
+        assert!(with(
+            |s| s.password = Some("p".repeat(MAX_CREDENTIAL_LEN + 1))
+        ));
+        let ok = SpeakerPlugSettings {
+            username: "admin".into(),
+            password: Some("pa ss:wö\"rd".into()),
+            ..SpeakerPlugSettings::default()
+        };
+        assert!(ok.validate().is_ok());
+        assert!(!format!("{ok:?}").contains("pa ss"));
+        let view = serde_json::to_value(ok.view()).unwrap();
+        assert_eq!(view["has_password"], true);
+        assert!(view.get("password").is_none());
+        // Default user: admin for Shelly RPC only.
+        let d = SpeakerPlugSettings::default();
+        assert_eq!(d.effective_username(), "admin");
+        let t = SpeakerPlugSettings {
+            kind: PlugKind::Tasmota,
+            ..d
+        };
+        assert_eq!(t.effective_username(), "");
+    }
+
+    #[test]
+    fn a_saved_password_follows_the_plug_address_only() {
+        let saved = SpeakerPlugSettings {
+            host: "Plug.example".into(),
+            password: Some("pw".into()),
+            ..SpeakerPlugSettings::default()
+        };
+        let same = SpeakerPlugSettings {
+            host: "plug.example".into(),
+            switch_id: 2,
+            ..SpeakerPlugSettings::default()
+        };
+        assert_eq!(
+            same.clone().with_password_from(&saved).password.as_deref(),
+            Some("pw")
+        );
+        let moved = SpeakerPlugSettings {
+            host: "plug.example:81".into(),
+            ..SpeakerPlugSettings::default()
+        };
+        assert_eq!(moved.with_password_from(&saved).password, None);
+        let cleared = SpeakerPlugSettings {
+            password: Some(String::new()),
+            ..same.clone()
+        };
+        assert_eq!(cleared.with_password_from(&saved).password, None);
+        let replaced = SpeakerPlugSettings {
+            password: Some("new".into()),
+            host: "elsewhere.example".into(),
+            ..same
+        };
+        assert_eq!(
+            replaced.with_password_from(&saved).password.as_deref(),
+            Some("new")
+        );
+    }
+
     #[tokio::test]
     async fn settings_round_trip_on_disk() {
         let dir = std::env::temp_dir().join(format!("cuemix-plug-{}", std::process::id()));
@@ -844,10 +1289,18 @@ mod tests {
             enabled: true,
             host: "plug.example".into(),
             warmup_ms: 1234,
+            username: "admin".into(),
+            password: Some("pw".into()),
             ..SpeakerPlugSettings::default()
         };
         save_settings(&path, &s).await.unwrap();
         assert_eq!(load_settings(&path).await.unwrap(), Some(s));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "the password file is owner-only");
+        }
         // Missing fields take their defaults.
         tokio::fs::write(&path, r#"{"enabled":true}"#)
             .await
