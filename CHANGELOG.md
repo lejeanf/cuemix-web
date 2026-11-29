@@ -12,6 +12,8 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-28
+
 ### Added
 - Speaker plug: optional login, so a Shelly Gen2+/Gen4 protected with `Shelly.SetAuth` keeps
   working. New settings `username` (empty = `admin` for Shelly RPC) and `password`, in the
@@ -23,7 +25,8 @@ need attention. Preset files carry `schema_version`; see
 ### Security
 - The plug password is write-only: the `speaker_plug` event carries `has_password` instead, and
   it never appears in logs. Saving without a password keeps the saved one only for the same plug
-  address; an empty password removes it. `speaker-plug.json` is now written with mode 0600.
+  kind and address (`host:port`, default port filled in); an empty password removes it. A Shelly
+  RPC plug is only answered with Digest SHA-256 and `qop=auth`, never Basic, MD5 or RFC 2069. `speaker-plug.json` is now written with mode 0600.
   CR, LF, NUL and other control characters are refused in the user name and password.
 
 Compatibility: no preset or `config.toml` change needed. The `speaker_plug` event gains
