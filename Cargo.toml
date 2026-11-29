@@ -57,7 +57,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # HTTP Digest auth of the speaker plug (RFC 7616: SHA-256, MD5). sha2 0.10 is already in the
 # tree (rust-embed); md-5 0.10 shares its `digest` 0.10.
-sha2 = "0.10"
+sha2 = "0.11"
 md-5 = "0.10"
 
 [dev-dependencies]
