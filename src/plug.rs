@@ -249,16 +249,19 @@ impl SpeakerPlugSettings {
         }
     }
 
-    /// Where requests go (`host[:port]` of each URL, lower case), to tell whether a saved
-    /// password belongs to the same plug.
+    /// Where requests go (`host:port` of each URL, port filled in, lower case), to tell whether
+    /// a saved password belongs to the same plug.
     fn addresses(&self) -> Vec<String> {
         let mut out: Vec<String> = if self.kind == PlugKind::Custom {
             [&self.on_url, &self.off_url]
                 .iter()
-                .map(|u| parse_url(u).map_or_else(|_| (*u).clone(), |t| t.authority))
+                .map(|u| {
+                    parse_url(u).map_or_else(|_| (*u).clone(), |t| format!("{}:{}", t.host, t.port))
+                })
                 .collect()
         } else {
-            vec![self.host.clone()]
+            vec![parse_authority(&self.host)
+                .map_or_else(|_| self.host.clone(), |(h, p, _)| format!("{h}:{p}"))]
         };
         for a in &mut out {
             a.make_ascii_lowercase();
@@ -269,12 +272,15 @@ impl SpeakerPlugSettings {
     }
 
     /// `set_speaker_plug` semantics for the password, against the settings in force:
-    /// `None` keeps the saved password as long as the plug address is the same (a password is
-    /// never handed to a host it was not typed for), `Some("")` clears it, anything else
-    /// replaces it. The result stores `None` for no password.
+    /// `None` keeps the saved password as long as the plug kind and address are the same (a
+    /// password is never handed to a host it was not typed for, nor to a kind that would send
+    /// it as Basic), `Some("")` clears it, anything else replaces it. The result stores `None`
+    /// for no password.
     pub fn with_password_from(mut self, previous: &SpeakerPlugSettings) -> Self {
         self.password = match self.password.take() {
-            None if self.addresses() == previous.addresses() => previous.password.clone(),
+            None if self.kind == previous.kind && self.addresses() == previous.addresses() => {
+                previous.password.clone()
+            }
             None => None,
             Some(p) => Some(p),
         }
@@ -1264,6 +1270,22 @@ mod tests {
             ..SpeakerPlugSettings::default()
         };
         assert_eq!(moved.with_password_from(&saved).password, None);
+        // The default port written out is the same plug.
+        let explicit_port = SpeakerPlugSettings {
+            host: "plug.example:80".into(),
+            ..SpeakerPlugSettings::default()
+        };
+        assert_eq!(
+            explicit_port.with_password_from(&saved).password.as_deref(),
+            Some("pw")
+        );
+        // Another kind (which may send Basic) does not inherit it.
+        let other_kind = SpeakerPlugSettings {
+            kind: PlugKind::ShellyGen1,
+            host: "plug.example".into(),
+            ..SpeakerPlugSettings::default()
+        };
+        assert_eq!(other_kind.with_password_from(&saved).password, None);
         let cleared = SpeakerPlugSettings {
             password: Some(String::new()),
             ..same.clone()
