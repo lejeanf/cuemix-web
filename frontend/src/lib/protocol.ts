@@ -232,7 +232,7 @@ export type Command =
   | { cmd: 'power'; channel: PowerChannel; on: boolean }
   /** While off: the level the next On fades back to (whole dB; the minimum clears it). */
   | { cmd: 'set_return_level'; channel: PowerChannel; db: number }
-  | { cmd: 'set_speaker_plug'; settings: SpeakerPlugSettings }
+  | { cmd: 'set_speaker_plug'; settings: SpeakerPlugSettingsIn }
   | { cmd: 'test_speaker_plug'; on: boolean }
   | { cmd: 'set_osc_settings'; settings: OscSettings };
 
@@ -279,6 +279,7 @@ export interface PowerInfo {
 }
 
 export type PlugKind = 'shelly_rpc' | 'shelly_gen1' | 'tasmota' | 'custom';
+/** Speaker plug settings as the server reports them (`speaker_plug` event). */
 export interface SpeakerPlugSettings {
   enabled: boolean;
   kind: PlugKind;
@@ -288,6 +289,10 @@ export interface SpeakerPlugSettings {
   switch_id: number;
   on_url: string;
   off_url: string;
+  /** Login for the plug's HTTP auth; "" = "admin" for shelly_rpc. */
+  username: string;
+  /** A password is saved. The password itself is write-only: never sent to clients. */
+  has_password: boolean;
   /** 0..=10000 */
   warmup_ms: number;
   /** 0..=5000 */
@@ -295,6 +300,9 @@ export interface SpeakerPlugSettings {
   /** 500..=10000 */
   timeout_ms: number;
 }
+
+/** What `set_speaker_plug` sends: `password` omitted (or null) keeps the saved one, "" clears it. */
+export type SpeakerPlugSettingsIn = Omit<SpeakerPlugSettings, 'has_password'> & { password?: string | null };
 
 /** OSC remote control: where the server listens and which devices get feedback. */
 export interface OscSettings {

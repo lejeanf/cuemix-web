@@ -691,6 +691,71 @@ async fn ws_power_and_speaker_plug_commands() -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
+/// The plug password is write-only: no client ever reads it back, only `has_password`.
+#[tokio::test]
+async fn ws_speaker_plug_password_is_never_echoed() -> Result<(), Box<dyn std::error::Error>> {
+    const PW: &str = "hunter2-Sup3rSecret";
+    let h = harness("ws-plug-pw").await?;
+    let mut a = connect(&h).await?;
+    let mut b = connect(&h).await?;
+    drain_initial(&mut a).await?;
+    drain_initial(&mut b).await?;
+    a.send(Message::text(format!(
+        r#"{{"cmd":"set_speaker_plug","settings":{{"enabled":true,"kind":"shelly_rpc","host":"127.0.0.1:9","username":"admin","password":"{PW}"}}}}"#
+    )))
+    .await?;
+    for ws in [&mut a, &mut b] {
+        loop {
+            let ev = next_json(ws).await?;
+            assert!(!ev.to_string().contains(PW), "password echoed: {ev}");
+            if ev["event"] == "speaker_plug" && ev["settings"]["has_password"] == true {
+                assert!(ev["settings"].get("password").is_none(), "{ev}");
+                assert_eq!(ev["settings"]["username"], "admin");
+                break;
+            }
+        }
+    }
+    // Saving again without it keeps it; a new client's first messages do not carry it either.
+    a.send(Message::text(
+        r#"{"cmd":"set_speaker_plug","settings":{"enabled":true,"kind":"shelly_rpc","host":"127.0.0.1:9","username":"admin","warmup_ms":1000}}"#,
+    ))
+    .await?;
+    loop {
+        let ev = next_json(&mut a).await?;
+        assert!(!ev.to_string().contains(PW), "password echoed: {ev}");
+        if ev["event"] == "speaker_plug" && ev["settings"]["warmup_ms"] == 1000 {
+            assert_eq!(ev["settings"]["has_password"], true, "kept");
+            break;
+        }
+    }
+    let mut c = connect(&h).await?;
+    for _ in 0..7 {
+        let ev = next_json(&mut c).await?;
+        assert!(!ev.to_string().contains(PW), "password echoed: {ev}");
+        if ev["event"] == "speaker_plug" {
+            assert_eq!(ev["settings"]["has_password"], true);
+        }
+    }
+    // A line break in it is refused, to the sender.
+    a.send(Message::text(
+        r#"{"cmd":"set_speaker_plug","settings":{"enabled":true,"kind":"shelly_rpc","host":"127.0.0.1:9","password":"x\r\nX-Evil: 1"}}"#,
+    ))
+    .await?;
+    loop {
+        let ev = next_json(&mut a).await?;
+        if ev["event"] == "error" {
+            assert!(
+                ev["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("password")),
+                "{ev}"
+            );
+            break;
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn api_command_refuses_hostile_bodies() -> Result<(), Box<dyn std::error::Error>> {
     let h = harness("api-hostile").await?;

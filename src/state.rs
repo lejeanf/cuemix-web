@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::osc::settings::OscSettings;
-use crate::plug::{PlugState, PlugUrls, SpeakerPlugSettings};
+use crate::plug::{PlugState, PlugUrls, SpeakerPlugSettings, SpeakerPlugView};
 use crate::power::{ChannelPower, PowerChannel};
 
 use crate::motu::client::ConnectionStatus;
@@ -987,9 +987,10 @@ pub enum ServerEvent {
         main: ChannelPower,
         phones: ChannelPower,
     },
-    /// Speaker plug settings, the URLs they build and the last known plug state.
+    /// Speaker plug settings (without the password: `has_password` only), the URLs they build
+    /// and the last known plug state.
     SpeakerPlug {
-        settings: SpeakerPlugSettings,
+        settings: SpeakerPlugView,
         urls: PlugUrls,
         state: PlugState,
     },

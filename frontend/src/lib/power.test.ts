@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PowerInfo, SpeakerPlugSettings } from './protocol';
+import type { PowerInfo } from './protocol';
 import { powerView } from './power';
 import { applyEvent, initialClientState } from './reducer';
-import { defaultPlugSettings } from './plug';
+import { defaultPlugSettings, settingsToSend } from './plug';
 import { store } from './store.svelte';
 
 const info = (): PowerInfo => ({
@@ -65,7 +65,7 @@ describe('power / plug commands', () => {
   });
   it('set_speaker_plug and test_speaker_plug shapes', () => {
     connect();
-    const settings: SpeakerPlugSettings = { ...defaultPlugSettings(), enabled: true, host: 'plug.example' };
+    const settings = settingsToSend({ ...defaultPlugSettings(), enabled: true, host: 'plug.example' }, { kind: 'set', value: 'pw' });
     expect(store.setSpeakerPlug(settings)).toBe(true);
     store.c.plugResult = { on: true, ok: true, message: 'x' };
     expect(store.testSpeakerPlug(false)).toBe(true);
@@ -76,7 +76,7 @@ describe('power / plug commands', () => {
     ]);
   });
   it('commands report failure when the socket is down', () => {
-    expect(store.setSpeakerPlug(defaultPlugSettings())).toBe(false);
+    expect(store.setSpeakerPlug(settingsToSend(defaultPlugSettings(), { kind: 'keep' }))).toBe(false);
     expect(store.testSpeakerPlug(true)).toBe(false);
   });
 });
@@ -88,7 +88,9 @@ describe('reducer: power and plug events', () => {
     expect(s.power?.main).toEqual({ on: true, fading: 'in', plug: 'warming' });
     const settings = { ...defaultPlugSettings(), enabled: true, host: 'plug.example' };
     applyEvent(s, { event: 'speaker_plug', settings, urls: { on: 'a', off: 'b' }, state: 'on' });
-    expect(s.plug).toEqual({ settings, urls: { on: 'a', off: 'b' }, state: 'on' });
+    expect(s.plug).toEqual({ settings, urls: { on: 'a', off: 'b' }, state: 'on', seq: 1 });
+    applyEvent(s, { event: 'speaker_plug', settings, urls: { on: 'a', off: 'b' }, state: 'on' });
+    expect(s.plug?.seq).toBe(2);
     applyEvent(s, { event: 'speaker_plug_result', on: true, ok: false, message: 'timeout' });
     expect(s.plugResult).toEqual({ on: true, ok: false, message: 'timeout' });
     applyEvent(s, { event: 'notice', level: 'warning', message: 'Speaker plug did not respond' });

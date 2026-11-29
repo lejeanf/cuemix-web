@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import vectors from '../../../design/vectors/speaker-plug-urls.json';
 import type { SpeakerPlugSettings } from './protocol';
-import { buildUrls, defaultPlugSettings, errorSince, isValidHttpUrl, isValidHost, normalizeSettings, sameSettings, settingsProblem, urlProblem } from './plug';
+import { buildUrls, defaultPlugSettings, errorSince, isValidCredential, isValidHttpUrl, isValidHost, normalizeSettings, passwordEdit, sameSettings, settingsProblem, settingsToSend, urlProblem } from './plug';
 
 type Vec = { kind: SpeakerPlugSettings['kind']; host: string; switch_id: number; on_url?: string; off_url?: string };
 const fields = (v: Vec) => ({ kind: v.kind, host: v.host, switch_id: v.switch_id, on_url: v.on_url ?? '', off_url: v.off_url ?? '' });
@@ -108,5 +108,29 @@ describe('speaker plug hostile input', () => {
   });
   it('refuses odd hosts', () => {
     for (const h of ['a\nb', 'a\0', 'plug．example', 'plug.example‮', 'a..b', 'a.-b', 'a'.repeat(254)]) expect(isValidHost(h), JSON.stringify(h)).toBe(false);
+  });
+});
+
+describe('speaker plug login', () => {
+  const ok = { ...defaultPlugSettings(), enabled: true, host: 'plug.example' };
+  it('user name and password are checked like the server does', () => {
+    expect(settingsProblem({ ...ok, username: 'admin' }, 'pa ss:wö"rd')).toBeNull();
+    for (const bad of ['a\r\nb', 'a\nb', 'a\0', 'x'.repeat(129)]) {
+      expect(isValidCredential(bad, false)).toBe(false);
+      expect(settingsProblem(ok, bad)).toBe('credentials');
+      expect(settingsProblem({ ...ok, username: bad })).toBe('credentials');
+    }
+    expect(isValidCredential('a:b', true)).toBe(false);
+    expect(isValidCredential('a:b', false)).toBe(true);
+  });
+  it('the password is sent only when it changes, never has_password', () => {
+    const saved = { ...ok, username: ' admin ', has_password: true };
+    const keep = settingsToSend(saved, passwordEdit('', false));
+    expect('password' in keep).toBe(false);
+    expect('has_password' in keep).toBe(false);
+    expect(keep.username).toBe('admin');
+    expect(settingsToSend(saved, passwordEdit('new', false)).password).toBe('new');
+    expect(settingsToSend(saved, passwordEdit('', true)).password).toBe('');
+    expect(settingsToSend(saved, passwordEdit('typed', true)).password).toBe('typed');
   });
 });

@@ -3,7 +3,7 @@
   import { store } from '../lib/store.svelte';
   import { S } from '../lib/strings';
   import type { PlugKind, SpeakerPlugSettings } from '../lib/protocol';
-  import { PLUG_KINDS, buildUrls, defaultPlugSettings, errorSince, normalizeSettings, sameSettings, settingsProblem, urlProblem } from '../lib/plug';
+  import { PLUG_KINDS, SHELLY_RPC_USER, buildUrls, defaultPlugSettings, errorSince, normalizeSettings, passwordEdit, sameSettings, settingsProblem, settingsToSend, urlProblem } from '../lib/plug';
 
   // Speaker plug settings (docs/IOS-PLAN.md 5.2b). The form edits a draft; Save sends it,
   // the server answers with a `speaker_plug` event (saved) or `error`. The tests always
@@ -13,6 +13,10 @@
   let base = { ...initial };
   let draft = $state<SpeakerPlugSettings>({ ...initial });
   let warmS = $state<number | null>(initial.warmup_ms / 1000);
+  // Write-only password: the server only says whether one is saved. Empty field = keep it.
+  let password = $state('');
+  let clearPw = $state(false);
+  const hasPw = $derived(saved?.has_password ?? false);
 
   // Server settings arriving (first load, another client): take them unless the user is mid-edit.
   $effect(() => {
@@ -33,8 +37,9 @@
   const custom = $derived(cur.kind === 'custom');
   const urls = $derived(buildUrls(norm));
   const urlErr = $derived(urls ? null : urlProblem(norm));
-  const problem = $derived(settingsProblem(cur));
-  const dirty = $derived(saved === null ? !sameSettings(cur, defaultPlugSettings()) : !sameSettings(cur, saved));
+  const problem = $derived(settingsProblem(cur, password));
+  const pwDirty = $derived(password !== '' || (clearPw && hasPw));
+  const dirty = $derived(pwDirty || (saved === null ? !sameSettings(cur, defaultPlugSettings()) : !sameSettings(cur, saved)));
   /** The tab bar needs to know about unsaved edits (switching tabs keeps them; closing asks first). */
   let { onDirty }: { onDirty?: (d: boolean) => void } = $props();
   $effect(() => onDirty?.(dirty));
@@ -43,6 +48,8 @@
   // Only errors that arrive after this panel sent a command are shown as its reply.
   let errSeq = $state(untrack(() => store.c.lastError?.seq ?? 0));
   let saving = $state(false);
+  /** `speaker_plug` events seen when Save was pressed: the next one is its answer. */
+  let saveSeq = 0;
   let justSaved = $state(false);
   let testing = $state<boolean | null>(null);
   let needSave = $state(false);
@@ -56,9 +63,11 @@
     }
   });
   $effect(() => {
-    if (saving && saved && !dirty) {
+    if (saving && (store.c.plug?.seq ?? 0) > saveSeq) {
       saving = false;
       justSaved = true;
+      password = '';
+      clearPw = false;
     }
   });
   $effect(() => {
@@ -90,7 +99,8 @@
     if (problem || saving) return;
     errSeq = store.c.lastError?.seq ?? 0;
     justSaved = false;
-    saving = store.setSpeakerPlug(norm);
+    saveSeq = store.c.plug?.seq ?? 0;
+    saving = store.setSpeakerPlug(settingsToSend(cur, passwordEdit(password, clearPw && hasPw)));
   }
   function test(on: boolean) {
     if (dirty) {
@@ -141,6 +151,22 @@
       </div>
     {/if}
 
+    <div class="row2">
+      <label class="grow">{S.plug.username}
+        <input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={draft.username} placeholder={draft.kind === 'shelly_rpc' ? SHELLY_RPC_USER : S.plug.usernamePlaceholder} aria-invalid={problem === 'credentials'} />
+      </label>
+      <label class="grow">{S.plug.password}
+        <input type="password" autocomplete="new-password" bind:value={password} disabled={clearPw && hasPw} placeholder={hasPw && !clearPw ? S.plug.passwordSaved : S.plug.passwordNone} aria-invalid={problem === 'credentials'} />
+      </label>
+    </div>
+    {#if hasPw}
+      <label class="sw small">
+        <input type="checkbox" bind:checked={clearPw} onchange={() => (password = '')} />
+        <span>{S.plug.forgetPassword}</span>
+      </label>
+    {/if}
+    <small class="note">{S.plug.authHint}</small>
+
     <label>{S.plug.warmup}
       <input type="number" min="0" max="10" step="0.5" bind:value={warmS} aria-invalid={problem === 'warmup'} />
       <small class="note">{S.plug.warmupHint}</small>
@@ -189,6 +215,14 @@
     width: 20px;
     height: 20px;
     accent-color: var(--cyan);
+  }
+  label.sw.small {
+    font-size: 13px;
+    margin-top: -6px;
+  }
+  label.sw.small input {
+    width: 16px;
+    height: 16px;
   }
   .st {
     margin-top: -6px;

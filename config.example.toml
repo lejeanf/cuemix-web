@@ -103,6 +103,12 @@ result_file = "/var/lib/cuemix-web/update-result"
 # warmup_ms = 2000        # wait after switching on, before the fade in (0-10000)
 # off_delay_ms = 300      # wait after the fade out, before switching off (0-5000)
 # timeout_ms = 2000       # per request (500-10000)
+# Only if the plug asks for a login (Shelly Gen2+ after Shelly.SetAuth: Digest SHA-256; Basic
+# is accepted for shelly_gen1, tasmota and custom). Sent only in answer to a 401 challenge.
+# A real password belongs in the git-ignored config.toml (chmod 640) or, better, in
+# speaker_plug_file, which is written with mode 0600; it is never sent back to the web UI.
+# username = ""           # "" = admin for shelly_rpc
+# password = ""
 
 [measure]
 # Room test (phone microphone): pink noise is played by your MPD / myMPD server,

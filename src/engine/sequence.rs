@@ -291,7 +291,7 @@ impl Engine {
     pub(super) fn plug_event(&self) -> ServerEvent {
         ServerEvent::SpeakerPlug {
             urls: self.plug.settings.urls_or_empty(),
-            settings: self.plug.settings.clone(),
+            settings: self.plug.settings.view(),
             state: self.plug.state,
         }
     }
@@ -801,6 +801,8 @@ impl Engine {
 
     /// `set_speaker_plug`: validated here, fence-checked in a task, saved when that passes.
     pub(super) fn on_set_speaker_plug(&mut self, origin: Origin, settings: SpeakerPlugSettings) {
+        // Write-only password: omitted keeps the saved one (same plug address), "" clears it.
+        let settings = settings.with_password_from(&self.plug.settings);
         if let Err(e) = settings.validate() {
             self.reply_error(origin, format!("invalid speaker plug settings: {e}"));
             return;
@@ -832,7 +834,13 @@ impl Engine {
         let target_changed = self.plug.settings.enabled != settings.enabled
             || self.plug.settings.urls_or_empty() != settings.urls_or_empty();
         let changed = self.plug.settings != settings;
+        let shown_before = self.plug.settings.view();
         self.plug.settings = settings;
+        if self.plug.settings.view() == shown_before {
+            // Nothing clients can see changed (a new password, or the same settings): the
+            // broadcast would not happen, so the sender still gets its answer.
+            self.emit(origin, Target::Only(origin), self.plug_event());
+        }
         if changed {
             // Answers still on their way come from the old settings: ignore them, and do not
             // trust what was known about the plug.
@@ -1746,7 +1754,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(settings, good);
+        assert_eq!(settings, good.view());
         assert_eq!(urls.on, "http://plug.example/rpc/Switch.Set?id=0&on=true");
         assert_eq!(urls.off, "http://plug.example/rpc/Switch.Set?id=0&on=false");
         assert_eq!(state, PlugState::Unknown);
@@ -1764,10 +1772,88 @@ mod tests {
         drop(r.h);
         let again = rig_in(dir, None, FakePlug::new()).await;
         let events = again.h.initial_events().await.unwrap();
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if *settings == good)));
+        assert!(events.iter().any(
+            |e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if *settings == good.view())
+        ));
         again.cleanup().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_plug_password_is_write_only() {
+        let mut r = rig("plug-pw", None).await;
+        let me = Origin::Web(9);
+        let file = r.dir.join("speaker-plug.json");
+        let save = |s: SpeakerPlugSettings| Command::SetSpeakerPlug { settings: s };
+        // Saved with a password: stored, but the event only says it exists.
+        let with = SpeakerPlugSettings {
+            password: Some("s3cret".into()),
+            ..plug_settings()
+        };
+        r.h.command(me, save(with)).await.unwrap();
+        let ev = r
+            .until(
+                |e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if settings.has_password),
+            )
+            .await;
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(
+            !json.contains("s3cret") && !json.contains("\"password\""),
+            "{json}"
+        );
+        let stored = plug::load_settings(&file).await.unwrap().unwrap();
+        assert_eq!(stored.password.as_deref(), Some("s3cret"));
+        // Saved again without one (a client never has it): kept.
+        let warm = SpeakerPlugSettings {
+            warmup_ms: 1500,
+            ..plug_settings()
+        };
+        r.h.command(me, save(warm)).await.unwrap();
+        r.until(|e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if settings.warmup_ms == 1500 && settings.has_password))
+            .await;
+        let stored = plug::load_settings(&file).await.unwrap().unwrap();
+        assert_eq!(stored.password.as_deref(), Some("s3cret"));
+        // Another plug address: a saved password is not handed to it.
+        let other = SpeakerPlugSettings {
+            host: "other.example".into(),
+            ..plug_settings()
+        };
+        r.h.command(me, save(other)).await.unwrap();
+        r.until(|e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if settings.host == "other.example" && !settings.has_password))
+            .await;
+        assert_eq!(
+            plug::load_settings(&file).await.unwrap().unwrap().password,
+            None
+        );
+        // An explicit "" clears it.
+        let back = SpeakerPlugSettings {
+            password: Some("pw2".into()),
+            ..plug_settings()
+        };
+        r.h.command(me, save(back)).await.unwrap();
+        r.until(|e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if settings.host == "plug.example" && settings.has_password))
+            .await;
+        let clear = SpeakerPlugSettings {
+            password: Some(String::new()),
+            ..plug_settings()
+        };
+        r.h.command(me, save(clear)).await.unwrap();
+        r.until(
+            |e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if !settings.has_password),
+        )
+        .await;
+        assert_eq!(
+            plug::load_settings(&file).await.unwrap().unwrap().password,
+            None
+        );
+        // Line breaks are refused.
+        let hostile = SpeakerPlugSettings {
+            password: Some("a\r\nX-Evil: 1".into()),
+            ..plug_settings()
+        };
+        r.h.command(me, save(hostile)).await.unwrap();
+        r.until(|e| matches!(e, ServerEvent::Error { message } if message.contains("password")))
+            .await;
+        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1778,7 +1864,7 @@ mod tests {
         let r = rig_in(dir.clone(), Some(from_config.clone()), FakePlug::new()).await;
         let init = r.h.initial_events().await.unwrap();
         assert!(init.iter().any(
-            |e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if *settings == from_config)
+            |e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if *settings == from_config.view())
         ));
         drop(r.h);
         let mut saved = plug_settings();
@@ -1788,9 +1874,9 @@ mod tests {
             .unwrap();
         let r = rig_in(dir, Some(from_config), FakePlug::new()).await;
         let init = r.h.initial_events().await.unwrap();
-        assert!(init
-            .iter()
-            .any(|e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if *settings == saved)));
+        assert!(init.iter().any(
+            |e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if *settings == saved.view())
+        ));
         // An invalid saved file would be dropped (plug off), not trusted.
         r.cleanup().await;
         let bad = tmp("cfg-bad");

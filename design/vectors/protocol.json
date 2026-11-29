@@ -556,8 +556,10 @@
         "off_delay_ms": 300,
         "off_url": "",
         "on_url": "",
+        "password": "secret",
         "switch_id": 0,
         "timeout_ms": 2000,
+        "username": "admin",
         "warmup_ms": 2000
       }
     },
@@ -1224,6 +1226,7 @@
       "event": "speaker_plug",
       "settings": {
         "enabled": true,
+        "has_password": true,
         "host": "plug.example",
         "kind": "shelly_rpc",
         "off_delay_ms": 300,
@@ -1231,6 +1234,7 @@
         "on_url": "",
         "switch_id": 0,
         "timeout_ms": 2000,
+        "username": "admin",
         "warmup_ms": 2000
       },
       "state": "off",
