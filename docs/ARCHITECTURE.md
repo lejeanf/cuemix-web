@@ -250,7 +250,7 @@ Client → serveur (`Command`, tag `cmd`) :
 {"cmd":"measure_stop"}
 {"cmd":"power","channel":"main","on":false}
 {"cmd":"set_return_level","channel":"phones","db":-24}
-{"cmd":"set_speaker_plug","settings":{"enabled":true,"kind":"shelly_rpc","host":"plug.example","switch_id":0,"on_url":"","off_url":"","warmup_ms":2000,"off_delay_ms":300,"timeout_ms":2000}}
+{"cmd":"set_speaker_plug","settings":{"enabled":true,"kind":"shelly_rpc","host":"plug.example","switch_id":0,"on_url":"","off_url":"","username":"","password":"…","warmup_ms":2000,"off_delay_ms":300,"timeout_ms":2000}}
 {"cmd":"test_speaker_plug","on":true}
 {"cmd":"set_osc_settings","settings":{"listen":"0.0.0.0:8000","targets":["192.0.2.20:9000","ipad.local:9000"]}}
 ```
@@ -277,11 +277,12 @@ Serveur → client (`ServerEvent`, tag `event`) — à la connexion : `snapshot`
 `power` : `on` = niveau au-dessus du minimum (`TRIM_MIN_DB`), `fading` ∈ `null`/`"in"`/`"out"`
 (pendant l'attente de la prise : Main = `"in"`, `plug` = `"warming"`), `plug` ∈ `null` (aucune prise
 active, toujours `null` pour `phones`) ou l'état de la prise. Il n'appartient pas à l'état de la carte :
-ni `● Modifié`, ni préset. `speaker_plug` : `settings` (voir ci-dessous), `urls` (`""` si les réglages ne
+ni `● Modifié`, ni préset. `speaker_plug` : `settings` (voir ci-dessous, **sans** `password` : `has_password` seulement), `urls` (`""` si les réglages ne
 permettent pas de les construire), `state` ∈ `off|on|warming|error|unknown`. `speaker_plug_result`
 ne va qu'au client qui a demandé le test (`test_speaker_plug` s'exécute sur les réglages **enregistrés**,
 même désactivés ; un seul test à la fois). `notice` est diffusé à tous. Un `set_speaker_plug` refusé
-(plage, URL, barrière) répond par un `error` au demandeur seul.
+(plage, URL, identifiants, barrière) répond par un `error` au demandeur seul. Un `set_speaker_plug` accepté qui
+ne change rien de visible (nouveau mot de passe seulement) est confirmé par un `speaker_plug` au seul demandeur.
 
 `osc_settings` (0.7.0) : `settings` = ce qui est en vigueur ; `listening` = le socket UDP est lié (faux seulement avant que le pont ne s'annonce, par exemple dans les tests) ;
 `error` = `null`, ou le dernier problème : réglages enregistrés non (tous) utilisés au démarrage (fichier illisible, port pris : retour à `config.toml` ; cible non résolue : le reste est gardé), ou échec d'un changement en direct ; effacé par le changement suivant qui réussit. Un
@@ -296,8 +297,11 @@ Réglages de la prise (`SpeakerPlugSettings`) :
 
 ```json
 {"enabled":true,"kind":"shelly_rpc","host":"plug.example","switch_id":0,"on_url":"","off_url":"",
- "warmup_ms":2000,"off_delay_ms":300,"timeout_ms":2000}
+ "username":"","password":"…","warmup_ms":2000,"off_delay_ms":300,"timeout_ms":2000}
 ```
+
+Ce que les clients reçoivent (`SpeakerPlugView`, dans l'événement `speaker_plug`) : les mêmes champs
+**sans `password`**, plus `"has_password":true|false`.
 
 `kind` ∈ `shelly_rpc` (Gen2/Plus/Pro/Gen3/Gen4 : `http://HOST/rpc/Switch.Set?id=N&on=true|false`),
 `shelly_gen1` (`http://HOST/relay/N?turn=on|off`), `tasmota` (`http://HOST/cm?cmnd=Power%20On|Off`,
@@ -307,8 +311,31 @@ optionnel. Plages : `switch_id` 0–15, `warmup_ms` 0–10000, `off_delay_ms` 0�
 500–10000 ; les URL ne sont exigées que si `enabled`. Les mêmes vecteurs valides/invalides
 (`design/vectors/speaker-plug-urls.json`) servent à `cargo test` et à vitest.
 
+**Identifiants** (après 0.8.1, facultatifs) : `username` (`""` = `admin` pour `shelly_rpc`, l'utilisateur
+fixe d'un Shelly Gen2+ protégé par `Shelly.SetAuth`) et `password` (absent ou vide = pas
+d'authentification). 128 caractères au plus, aucun caractère de contrôle (CR, LF, NUL…), pas de `:`
+dans `username`. Le mot de passe est **en écriture seule** : jamais renvoyé à un client (ni événement,
+ni journal — `Debug` le masque), seul `has_password` l'est. Dans `set_speaker_plug` : `password` absent
+ou `null` = garder celui enregistré **si l'adresse de la prise est la même** (`host`, ou les
+`hôte:port` des deux URL `custom`, sans casse) — sinon il est oublié, pour qu'un mot de passe ne parte
+jamais vers une machine pour laquelle il n'a pas été saisi ; `""` = l'effacer ; autre valeur = le
+remplacer. Il est stocké en clair dans `speaker-plug.json`, écrit en mode **0600** (Unix), ou dans
+`[speaker_plug] password` de `config.toml` (à protéger soi-même, par exemple `chmod 640`, groupe du
+service).
+
+Échange : la première requête part **sans** identifiants. Sur `401` et seulement si un mot de passe
+est enregistré, la même requête est renvoyée une fois, sur une nouvelle connexion (`Connection: close`),
+avec `Authorization` calculé d'après `WWW-Authenticate` : Digest RFC 7616 (`SHA-256` préféré, `MD5`,
+variantes `-sess`, `qop=auth` ou sans `qop`, `opaque` renvoyé, `nc=00000001`, `cnonce` aléatoire) ;
+pour un Shelly Gen2+ : `HA1 = SHA256(admin:realm:pass)`, `HA2 = SHA256(GET:uri)`,
+`response = SHA256(HA1:nonce:nc:cnonce:auth:HA2)`. Basic (RFC 7617) seulement pour `shelly_gen1`,
+`tasmota` et `custom` (un `shelly_rpc` qui demande Basic est refusé). `auth-int`, `SHA-512-256` et
+`userhash` ne sont pas pris en charge. Un second `401` = « wrong user name or password », sans autre
+essai ; un `401` sans mot de passe enregistré = erreur explicite. Une redirection n'est jamais suivie,
+donc les identifiants ne vont qu'à l'URL qui les a demandés, après la barrière.
+
 **Barrière** (à l'enregistrement **et** avant chaque envoi) : `GET http://` seulement, aucune
-redirection, aucun identifiant ; toute adresse résolue doit être privée (`10/8`, `172.16/12`,
+redirection, aucun identifiant dans l'URL (ils ne passent que par `Authorization`, après un `401`) ; toute adresse résolue doit être privée (`10/8`, `172.16/12`,
 `192.168/16`), lien-local (`169.254/16`, `fe80::/10`), de bouclage (`127/8`, `::1`) ou ULA IPv6
 (`fc00::/7`) — une adresse IPv4 « mappée » suit la règle IPv4 ; la connexion se fait sur l'adresse
 **déjà vérifiée** (pas de seconde résolution). Délai `timeout_ms` pour l'ensemble (résolution
@@ -433,8 +460,8 @@ Seul un `config.toml` dont l'adresse ne se lie pas arrête le serveur (comme ava
 `channel` (`prerelease`, `pre`, `alpha` ou `beta`) donne la valeur par défaut de l'interrupteur.
 
 `[speaker_plug]` (0.6.0) : mêmes champs que `SpeakerPlugSettings` (§3.5) ; défauts `enabled = false`,
-`kind = "shelly_rpc"`, `host = ""`, `switch_id = 0`, `warmup_ms = 2000`, `off_delay_ms = 300`,
-`timeout_ms = 2000`. Si `speaker_plug_file` existe, son contenu **remplace entièrement** cette section.
+`kind = "shelly_rpc"`, `host = ""`, `switch_id = 0`, `username = ""`, pas de `password` (après 0.8.1), `warmup_ms = 2000`, `off_delay_ms = 300`,
+`timeout_ms = 2000`. `speaker-plug.json` est écrit en mode 0600 : il peut contenir le mot de passe de la prise. Si `speaker_plug_file` existe, son contenu **remplace entièrement** cette section.
 Des réglages invalides au démarrage (fichier ou section) **ou un `speaker-plug.json` illisible** donnent une
 prise **désactivée** (avertissement dans le journal) : on ne revient jamais silencieusement à une autre prise. `config.example.toml` donne un exemple commenté en `192.0.2.10` ; les vraies adresses ne
 vont jamais dans Git.

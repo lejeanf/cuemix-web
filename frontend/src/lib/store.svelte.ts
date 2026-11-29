@@ -4,7 +4,7 @@ import { meterBank } from './meters';
 import { hasMk5Meters, mk5MeterLevels } from './meterMap';
 import { handleStale } from './reload';
 import { loadAdvancedTab, saveAdvancedTab, type AdvancedTab } from './advanced';
-import type { ChannelLabel, Command, DeviceInfo, EqBand, MeasureInfo, Param, OscSettings, PowerChannel, ServerEvent, SpeakerPlugSettings } from './protocol';
+import type { ChannelLabel, Command, DeviceInfo, EqBand, MeasureInfo, Param, OscSettings, PowerChannel, ServerEvent, SpeakerPlugSettingsIn } from './protocol';
 import { DSP_LIMITS } from './protocol';
 import { applyEvent, applyParam, initialClientState, type ClientState } from './reducer';
 import { ParamSender } from './sender';
@@ -498,7 +498,7 @@ class Store {
     if (!this.ready) return;
     this.sendRaw({ cmd: 'set_return_level', channel, db: Math.round(db) });
   }
-  setSpeakerPlug(settings: SpeakerPlugSettings): boolean {
+  setSpeakerPlug(settings: SpeakerPlugSettingsIn): boolean {
     return this.sendRaw({ cmd: 'set_speaker_plug', settings });
   }
   setOscSettings(settings: OscSettings): boolean {

@@ -1,7 +1,7 @@
 // Speaker plug (docs/IOS-PLAN.md 5.2b): settings defaults, URL builder and validator.
 // The server builds and checks the URLs too; this copy drives the live preview and
 // the Save button. Both are tested against design/vectors/speaker-plug-urls.json.
-import type { PlugKind, SpeakerPlugSettings } from './protocol';
+import type { PlugKind, SpeakerPlugSettings, SpeakerPlugSettingsIn } from './protocol';
 
 export const PLUG_KINDS: readonly PlugKind[] = ['shelly_rpc', 'shelly_gen1', 'tasmota', 'custom'];
 export const SWITCH_ID_MAX = 15;
@@ -18,6 +18,8 @@ export function defaultPlugSettings(): SpeakerPlugSettings {
     switch_id: 0,
     on_url: '',
     off_url: '',
+    username: '',
+    has_password: false,
     warmup_ms: 2000,
     off_delay_ms: 300,
     timeout_ms: 2000,
@@ -25,7 +27,17 @@ export function defaultPlugSettings(): SpeakerPlugSettings {
 }
 
 /** Why a form value is rejected; the message text lives in strings.ts (S.plug.errors). */
-export type PlugError = 'host' | 'switchId' | 'url' | 'warmup' | 'offDelay' | 'timeout';
+export type PlugError = 'host' | 'switchId' | 'url' | 'warmup' | 'offDelay' | 'timeout' | 'credentials';
+
+/** Longest user name and password (the server's limit). */
+export const MAX_CREDENTIAL_LEN = 128;
+/** User of a Shelly Gen2+, used by the server when the user name is empty. */
+export const SHELLY_RPC_USER = 'admin';
+
+/** A user name or password the server accepts: no control character (CR, LF, NUL...), bounded. */
+export function isValidCredential(text: string, isUser: boolean): boolean {
+  return [...text].length <= MAX_CREDENTIAL_LEN && !/\p{Cc}/u.test(text) && !(isUser && text.includes(':'));
+}
 
 // `host`, `host:port`, `a.b.c.d[:port]` or `[v6][:port]`: no scheme, path, userinfo or spaces.
 const HOST_RE = /^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?::\d{1,5})?$/;
@@ -95,9 +107,10 @@ export function buildUrls(s: UrlFields): { on: string; off: string } | null {
   }
 }
 
-/** First problem with the whole form (what Save needs), or null. */
-export function settingsProblem(input: SpeakerPlugSettings): PlugError | null {
+/** First problem with the whole form (what Save needs), or null. `password`: what was typed. */
+export function settingsProblem(input: SpeakerPlugSettings, password = ''): PlugError | null {
   const s = normalizeSettings(input);
+  if (!isValidCredential(s.username, true) || !isValidCredential(password, false)) return 'credentials';
   // Ranges are always checked (the server does too); a hidden switch id of a custom plug is 0.
   if (!isInt(s.switch_id, 0, SWITCH_ID_MAX)) return 'switchId';
   if (!isInt(s.warmup_ms, 0, WARMUP_MAX_MS)) return 'warmup';
@@ -116,8 +129,29 @@ export function normalizeSettings(s: SpeakerPlugSettings): SpeakerPlugSettings {
     host: custom ? '' : s.host.trim(),
     on_url: custom ? s.on_url.trim() : '',
     off_url: custom ? s.off_url.trim() : '',
+    username: (s.username ?? '').trim(),
   };
 }
 
+/** What the password field asks for: keep the saved one, replace it, or remove it. */
+export type PasswordEdit = { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' };
+
+export function passwordEdit(typed: string, clear: boolean): PasswordEdit {
+  if (typed !== '') return { kind: 'set', value: typed };
+  return clear ? { kind: 'clear' } : { kind: 'keep' };
+}
+
+/**
+ * The `set_speaker_plug` settings: normalized, without `has_password`, and with `password` only
+ * when it changes (omitted keeps the saved one, "" removes it; the server never sends it back).
+ */
+export function settingsToSend(s: SpeakerPlugSettings, pw: PasswordEdit): SpeakerPlugSettingsIn {
+  const { has_password: _hasPassword, ...rest } = normalizeSettings(s);
+  if (pw.kind === 'set') return { ...rest, password: pw.value };
+  if (pw.kind === 'clear') return { ...rest, password: '' };
+  return rest;
+}
+
+/** Same settings as far as the form goes (`has_password` is the server's, not an edit). */
 export const sameSettings = (a: SpeakerPlugSettings, b: SpeakerPlugSettings): boolean =>
-  JSON.stringify(normalizeSettings(a)) === JSON.stringify(normalizeSettings(b));
+  JSON.stringify(settingsToSend(a, { kind: 'keep' })) === JSON.stringify(settingsToSend(b, { kind: 'keep' }));

@@ -252,6 +252,9 @@ fn plug_settings() -> SpeakerPlugSettings {
         enabled: true,
         kind: PlugKind::ShellyRpc,
         host: "plug.example".into(),
+        username: "admin".into(),
+        // Write-only: sent by `set_speaker_plug`, reported back as `has_password` only.
+        password: Some("secret".into()),
         ..SpeakerPlugSettings::default()
     }
 }
@@ -389,7 +392,7 @@ fn events() -> Vec<ServerEvent> {
             },
         },
         ServerEvent::SpeakerPlug {
-            settings: plug_settings(),
+            settings: plug_settings().view(),
             urls: PlugUrls {
                 on: "http://plug.example/rpc/Switch.Set?id=0&on=true".into(),
                 off: "http://plug.example/rpc/Switch.Set?id=0&on=false".into(),

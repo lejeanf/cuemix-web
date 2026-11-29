@@ -226,6 +226,16 @@ pub async fn save_labels(path: &Path, labels: &Labels) -> Result<()> {
 
 /// Write to `<path>.tmp` then rename, so a crash never leaves a half file.
 pub(crate) async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_mode(path, bytes, false).await
+}
+
+/// [`write_atomic`] for a file holding a secret: created `0600` on Unix (owner only), so it is
+/// never readable by others, not even for a moment.
+pub(crate) async fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_mode(path, bytes, true).await
+}
+
+async fn write_atomic_mode(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
     use tokio::io::AsyncWriteExt;
     // A name of its own per call: two writers of the same file never share a temporary one.
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -239,7 +249,16 @@ pub(crate) async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let written = async {
-        let mut file = tokio::fs::File::create(&tmp)
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if private {
+            options.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        let mut file = options
+            .open(&tmp)
             .await
             .with_context(|| format!("cannot create {}", tmp.display()))?;
         file.write_all(bytes)
