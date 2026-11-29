@@ -311,7 +311,7 @@ optionnel. Plages : `switch_id` 0–15, `warmup_ms` 0–10000, `off_delay_ms` 0�
 500–10000 ; les URL ne sont exigées que si `enabled`. Les mêmes vecteurs valides/invalides
 (`design/vectors/speaker-plug-urls.json`) servent à `cargo test` et à vitest.
 
-**Identifiants** (après 0.8.1, facultatifs) : `username` (`""` = `admin` pour `shelly_rpc`, l'utilisateur
+**Identifiants** (0.9.0, facultatifs) : `username` (`""` = `admin` pour `shelly_rpc`, l'utilisateur
 fixe d'un Shelly Gen2+ protégé par `Shelly.SetAuth`) et `password` (absent ou vide = pas
 d'authentification). 128 caractères au plus, aucun caractère de contrôle (CR, LF, NUL…), pas de `:`
 dans `username`. Le mot de passe est **en écriture seule** : jamais renvoyé à un client (ni événement,
@@ -460,7 +460,7 @@ Seul un `config.toml` dont l'adresse ne se lie pas arrête le serveur (comme ava
 `channel` (`prerelease`, `pre`, `alpha` ou `beta`) donne la valeur par défaut de l'interrupteur.
 
 `[speaker_plug]` (0.6.0) : mêmes champs que `SpeakerPlugSettings` (§3.5) ; défauts `enabled = false`,
-`kind = "shelly_rpc"`, `host = ""`, `switch_id = 0`, `username = ""`, pas de `password` (après 0.8.1), `warmup_ms = 2000`, `off_delay_ms = 300`,
+`kind = "shelly_rpc"`, `host = ""`, `switch_id = 0`, `username = ""`, pas de `password` (0.9.0), `warmup_ms = 2000`, `off_delay_ms = 300`,
 `timeout_ms = 2000`. `speaker-plug.json` est écrit en mode 0600 : il peut contenir le mot de passe de la prise. Si `speaker_plug_file` existe, son contenu **remplace entièrement** cette section.
 Des réglages invalides au démarrage (fichier ou section) **ou un `speaker-plug.json` illisible** donnent une
 prise **désactivée** (avertissement dans le journal) : on ne revient jamais silencieusement à une autre prise. `config.example.toml` donne un exemple commenté en `192.0.2.10` ; les vraies adresses ne
