@@ -17,7 +17,9 @@ use sha2::{Digest as _, Sha256};
 pub struct Credentials<'a> {
     pub username: &'a str,
     pub password: &'a str,
-    /// Basic is acceptable (Tasmota, Shelly Gen1, custom); Digest always is.
+    /// Basic is acceptable (Tasmota, Shelly Gen1, custom). `false` is Shelly RPC: only what a
+    /// Shelly Gen2+ asks for (Digest SHA-256 with `qop=auth`) is answered, so a fake plug cannot
+    /// downgrade the answer to MD5 or RFC 2069.
     pub allow_basic: bool,
 }
 
@@ -295,6 +297,7 @@ pub fn authorization(
     let mut digests: Vec<(&Challenge, Algorithm, bool, Option<&'static str>)> = challenges
         .iter()
         .filter_map(|c| digest_of(c).map(|(a, s, q)| (c, a, s, q)))
+        .filter(|&(_, a, s, q)| creds.allow_basic || (a == Algorithm::Sha256 && !s && q.is_some()))
         .collect();
     // SHA-256 first (stable sort keeps the server's order otherwise).
     digests.sort_by_key(|(_, a, _, _)| *a != Algorithm::Sha256);
@@ -478,6 +481,10 @@ mod tests {
             ..creds
         };
         assert!(authorization(&basic, &no_basic, "/x", "c").is_err());
+        // Shelly RPC: no downgrade to MD5 or to a challenge without qop.
+        assert!(authorization(&md5, &no_basic, "/x", "c").is_err());
+        let sha_no_qop = parse_challenges([r#"Digest realm="r", nonce="n", algorithm=SHA-256"#]);
+        assert!(authorization(&sha_no_qop, &no_basic, "/x", "c").is_err());
         let odd = parse_challenges([r#"Digest realm="r", nonce="n", algorithm=SHA-512-256"#]);
         assert!(authorization(&odd, &creds, "/x", "c").is_err());
         let int = parse_challenges([r#"Digest realm="r", nonce="n", qop="auth-int""#]);
