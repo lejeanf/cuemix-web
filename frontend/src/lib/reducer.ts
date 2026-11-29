@@ -15,6 +15,8 @@ export interface PlugInfo {
   settings: SpeakerPlugSettings;
   urls: { on: string; off: string };
   state: PlugState;
+  /** Counts `speaker_plug` events: a save is answered by one, even when nothing visible changed. */
+  seq: number;
 }
 
 /** The OSC settings as the server last reported them. */
@@ -303,7 +305,7 @@ export function applyEvent(s: ClientState, ev: ServerEvent): ClientState {
       s.power = { main: { ...ev.main }, phones: { ...ev.phones } };
       break;
     case 'speaker_plug':
-      s.plug = { settings: { ...ev.settings }, urls: { ...ev.urls }, state: ev.state };
+      s.plug = { settings: { ...ev.settings }, urls: { ...ev.urls }, state: ev.state, seq: (s.plug?.seq ?? 0) + 1 };
       break;
     case 'speaker_plug_result':
       s.plugResult = { on: ev.on, ok: ev.ok, message: ev.message };
