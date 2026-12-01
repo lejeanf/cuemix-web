@@ -12,6 +12,15 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Changed
+- CI: the stable and MSRV Rust jobs are one matrix job (same check names). Release: the
+  published `min-version` is the copy the `sign` job signed, and the Docker image takes its
+  binaries from the release tarballs (same bytes).
+- Docs: the OSC address table lives only in the README (it gains `/mix/main/power` and
+  `/controlroom/phones/power`); ARCHITECTURE links to it. Stale statements fixed:
+  password-protected plugs are supported since 0.9.0, an optional admin token exists, and
+  releases are minisign-signed. The audit is in `docs/SIMPLIFICATION-REVIEW.md`.
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
