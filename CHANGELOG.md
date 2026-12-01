@@ -12,6 +12,13 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Changed
+- Deploy scripts: `linux-setup.sh` and `proxmox-setup.sh` share their logging, dry-run,
+  cleanup and install helpers through `deploy/lib/common.sh` (both already run from a
+  repository checkout; `cuemix-update.sh` stays a single file). Stale texts fixed: the
+  Linux setup step is now "Update command (cuemix-update)", and the updater's dry-run plan
+  mentions the signature check. Same installs (`docs/SIMPLIFICATION-REVIEW.md`, PR 5).
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
