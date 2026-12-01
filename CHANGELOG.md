@@ -12,6 +12,12 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Changed
+- Internal: the EQ band fields are mapped once (`state::EqField`) and reused by the MOTU
+  property encoder/decoder and the OSC parser; the state diff (`params_between`, used for
+  preset recall and the full OSC dump) is written with a small collector, same params in the
+  same order. No behaviour change (`docs/SIMPLIFICATION-REVIEW.md`, PR 3).
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
