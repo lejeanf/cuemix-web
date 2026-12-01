@@ -377,15 +377,7 @@ impl Engine {
     fn write_level(&mut self, channel: PowerChannel, db: f64) {
         match self.state.apply(&vol_param(channel, db)) {
             Ok(Some(effective)) => {
-                self.forward(effective);
-                self.emit(
-                    Origin::System,
-                    Target::All,
-                    ServerEvent::Changed {
-                        params: vec![effective],
-                    },
-                );
-                self.refresh_modified(Origin::System);
+                self.commit(Origin::System, effective);
             }
             Ok(None) => {}
             Err(e) => tracing::warn!(error = %e, "fade step rejected"),

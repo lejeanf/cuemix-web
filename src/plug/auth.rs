@@ -151,7 +151,8 @@ impl Algorithm {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+/// Lowercase hex of `bytes`.
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -196,27 +197,11 @@ pub fn digest_response(d: &DigestInput<'_>) -> String {
     }
 }
 
-/// A fresh client nonce: 128 bits from the standard library's random hash keys, the clock
-/// and a counter, hashed (no extra dependency; it only has to be unpredictable enough to keep
-/// a chosen-plaintext attack by a fake plug from working).
-pub fn new_cnonce() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut seed = Vec::with_capacity(48);
-    for _ in 0..2 {
-        let mut hs = std::collections::hash_map::RandomState::new().build_hasher();
-        hs.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-        seed.extend_from_slice(&hs.finish().to_le_bytes());
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    seed.extend_from_slice(&now.to_le_bytes());
-    seed.extend_from_slice(&std::process::id().to_le_bytes());
-    let full = hex(&Sha256::digest(&seed));
-    full.get(..32).unwrap_or(&full).to_owned()
+/// A fresh client nonce: 128 bits from the operating system's random source, as 32 hex digits.
+pub fn new_cnonce() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("no system randomness: {e}"))?;
+    Ok(hex(&bytes))
 }
 
 /// Quoted-string of a header parameter (`"` and `\` escaped; control characters were refused
@@ -503,7 +488,7 @@ mod tests {
             "QWxhZGRpbjpvcGVuIHNlc2FtZQ=="
         );
         assert_eq!(quoted(r#"a"b\c"#), r#""a\"b\\c""#);
-        let (a, b) = (new_cnonce(), new_cnonce());
+        let (a, b) = (new_cnonce().unwrap(), new_cnonce().unwrap());
         assert_eq!(a.len(), 32);
         assert_ne!(a, b);
     }
