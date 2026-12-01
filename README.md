@@ -354,7 +354,7 @@ Every release file is signed with [minisign](https://jedisct1.github.io/minisign
 2. Commit `minisign.pub` as `deploy/minisign.pub` and put its second line in `MINISIGN_PUBKEY` in `deploy/cuemix-update.sh` (CI checks they are equal).
 3. In GitHub: **Settings → Environments → New environment** `release`, add yourself as **required reviewer**, limit deployments to tags `v*`, and add two environment secrets: `MINISIGN_SECRET_KEY` (the whole content of `cuemix-release.key`) and `MINISIGN_PASSWORD`.
 
-The release workflow then pauses at **Sign release files** until you approve it. Only that job can read the key: it runs no third-party build code and checks every signature against `deploy/minisign.pub` before anything is published. Changing the key later means shipping the new public key in `cuemix-update.sh` first (through `proxmox-setup.sh --update` / `linux-setup.sh`), since installed updaters only trust the key they were installed with.
+To release, merge a PR made with `scripts/bump-version.sh X.Y.Z`. The merge tags `vX.Y.Z` and starts the release workflow (see [`docs/RELEASING.md`](docs/RELEASING.md)). The release workflow then pauses at **Sign release files** until you approve it. Only that job can read the key: it runs no third-party build code and checks every signature against `deploy/minisign.pub` before anything is published. Changing the key later means shipping the new public key in `cuemix-update.sh` first (through `proxmox-setup.sh --update` / `linux-setup.sh`), since installed updaters only trust the key they were installed with.
 
 `minisign` is not packaged for Ubuntu 22.04; there, install it from the upstream release before running `deploy/linux-setup.sh`.
 
