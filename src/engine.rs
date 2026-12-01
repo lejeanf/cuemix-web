@@ -256,11 +256,22 @@ pub struct EngineHandle {
 }
 
 impl EngineHandle {
+    async fn send(&self, request: Request) -> Result<(), EngineClosed> {
+        self.tx.send(request).await.map_err(|_| EngineClosed)
+    }
+
+    /// Send a request carrying a reply channel and wait for the answer.
+    async fn ask<T>(
+        &self,
+        request: impl FnOnce(oneshot::Sender<T>) -> Request,
+    ) -> Result<T, EngineClosed> {
+        let (tx, rx) = oneshot::channel();
+        self.send(request(tx)).await?;
+        rx.await.map_err(|_| EngineClosed)
+    }
+
     pub async fn command(&self, origin: Origin, command: Command) -> Result<(), EngineClosed> {
-        self.tx
-            .send(Request::Command { origin, command })
-            .await
-            .map_err(|_| EngineClosed)
+        self.send(Request::Command { origin, command }).await
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Envelope> {
@@ -270,12 +281,7 @@ impl EngineHandle {
     /// What a newly connected client must receive first, in order:
     /// `Snapshot`, `Labels`, `Presets`.
     pub async fn initial_events(&self) -> Result<Vec<ServerEvent>, EngineClosed> {
-        let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(Request::Initial(tx))
-            .await
-            .map_err(|_| EngineClosed)?;
-        rx.await.map_err(|_| EngineClosed)
+        self.ask(Request::Initial).await
     }
 
     /// Room test: register the channel `MeasureStart` / `MeasureStop` go to.
@@ -283,44 +289,27 @@ impl EngineHandle {
         &self,
         tx: mpsc::Sender<MeasureRequest>,
     ) -> Result<(), EngineClosed> {
-        self.tx
-            .send(Request::MeasureAttach(tx))
-            .await
-            .map_err(|_| EngineClosed)
+        self.send(Request::MeasureAttach(tx)).await
     }
 
     /// OSC bridge: register the channel live settings changes go to.
     pub async fn osc_attach(&self, tx: mpsc::Sender<OscApply>) -> Result<(), EngineClosed> {
-        self.tx
-            .send(Request::OscAttach(tx))
-            .await
-            .map_err(|_| EngineClosed)
+        self.send(Request::OscAttach(tx)).await
     }
 
     /// Room test: publish its state to every client (and to later connects).
     pub async fn measure_status(&self, status: MeasureStatus) -> Result<(), EngineClosed> {
-        self.tx
-            .send(Request::MeasureStatus(status))
-            .await
-            .map_err(|_| EngineClosed)
+        self.send(Request::MeasureStatus(status)).await
     }
 
     /// A Web client's connection ended: a room test it started is stopped.
     pub async fn client_gone(&self, origin: Origin) -> Result<(), EngineClosed> {
-        self.tx
-            .send(Request::ClientGone(origin))
-            .await
-            .map_err(|_| EngineClosed)
+        self.send(Request::ClientGone(origin)).await
     }
 
     /// Short-API summary (`GET /api/v1/summary`).
     pub async fn summary(&self) -> Result<Summary, EngineClosed> {
-        let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(Request::Summary(tx))
-            .await
-            .map_err(|_| EngineClosed)?;
-        rx.await.map_err(|_| EngineClosed)
+        self.ask(Request::Summary).await
     }
 
     /// Short-API command (`POST /api/v1/command`): the real outcome, not an event.
@@ -328,12 +317,7 @@ impl EngineHandle {
         &self,
         command: Command,
     ) -> Result<Result<(), ApiError>, EngineClosed> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Request::Api { command, reply })
-            .await
-            .map_err(|_| EngineClosed)?;
-        rx.await.map_err(|_| EngineClosed)
+        self.ask(|reply| Request::Api { command, reply }).await
     }
 
     /// Unique id for a new Web connection.
@@ -631,21 +615,40 @@ impl Engine {
         });
     }
 
+    /// Keep `preset_names` sorted and without duplicates.
+    fn add_preset_name(&mut self, name: &str) {
+        if let Err(i) = self.preset_names.binary_search_by(|n| n.as_str().cmp(name)) {
+            self.preset_names.insert(i, name.to_owned());
+        }
+    }
+
+    /// The hidden-preset list without `name`.
+    fn hidden_without(&self, name: &str) -> Vec<String> {
+        self.preset_hidden
+            .iter()
+            .filter(|n| *n != name)
+            .cloned()
+            .collect()
+    }
+
+    /// The current session (active preset, modified flag) to everyone.
+    fn emit_session(&self, origin: Origin) {
+        self.emit(
+            origin,
+            Target::All,
+            ServerEvent::Session(self.session.clone()),
+        );
+    }
+
     /// `SavePreset`: store the live state under `name` and make it active.
     async fn save_preset(&mut self, origin: Origin, name: &str) {
         match self.store.save(name, &self.state).await {
             Ok(preset) => {
                 self.session.active_preset = Some(preset.name.clone());
                 self.session.modified = false;
-                if let Err(i) = self.preset_names.binary_search(&preset.name) {
-                    self.preset_names.insert(i, preset.name.clone());
-                }
+                self.add_preset_name(&preset.name);
                 self.active = Some(preset);
-                self.emit(
-                    origin,
-                    Target::All,
-                    ServerEvent::Session(self.session.clone()),
-                );
+                self.emit_session(origin);
                 self.emit(origin, Target::All, self.presets_event());
             }
             Err(e) => self.reply_error(origin, format!("{e:#}")),
@@ -698,6 +701,19 @@ impl Engine {
         events
     }
 
+    /// An applied change: to the device, to every client, then the modified flag.
+    fn commit(&mut self, origin: Origin, effective: Param) {
+        self.forward(effective);
+        self.emit(
+            origin,
+            Target::All,
+            ServerEvent::Changed {
+                params: vec![effective],
+            },
+        );
+        self.refresh_modified(origin);
+    }
+
     fn forward(&self, param: Param) {
         if !props::is_mapped(&param) {
             return;
@@ -715,11 +731,7 @@ impl Engine {
             .is_some_and(|p| p.is_modified(&self.state));
         if modified != self.session.modified {
             self.session.modified = modified;
-            self.emit(
-                origin,
-                Target::All,
-                ServerEvent::Session(self.session.clone()),
-            );
+            self.emit_session(origin);
         }
     }
 
@@ -757,12 +769,7 @@ impl Engine {
         }
         self.preset_names.retain(|n| n != name);
         if self.preset_hidden.iter().any(|n| n == name) {
-            let hidden = self
-                .preset_hidden
-                .iter()
-                .filter(|n| *n != name)
-                .cloned()
-                .collect();
+            let hidden = self.hidden_without(name);
             self.save_hidden(origin, hidden).await;
         }
         // The sound stays as it is; it just no longer matches a saved preset.
@@ -770,11 +777,7 @@ impl Engine {
             self.session.active_preset = None;
             self.session.modified = false;
             self.active = None;
-            self.emit(
-                origin,
-                Target::All,
-                ServerEvent::Session(self.session.clone()),
-            );
+            self.emit_session(origin);
         }
         self.emit(origin, Target::All, self.presets_event());
     }
@@ -785,16 +788,9 @@ impl Engine {
             Err(e) => return self.reply_error(origin, format!("{e:#}")),
         };
         self.preset_names.retain(|n| n != name);
-        if let Err(i) = self.preset_names.binary_search(&renamed.name) {
-            self.preset_names.insert(i, renamed.name.clone());
-        }
+        self.add_preset_name(&renamed.name);
         if self.preset_hidden.iter().any(|n| n == name) {
-            let mut hidden: Vec<String> = self
-                .preset_hidden
-                .iter()
-                .filter(|n| *n != name)
-                .cloned()
-                .collect();
+            let mut hidden: Vec<String> = self.hidden_without(name);
             hidden.push(renamed.name.clone());
             hidden.sort();
             self.save_hidden(origin, hidden).await;
@@ -804,11 +800,7 @@ impl Engine {
             if let Some(a) = self.active.as_mut() {
                 a.name.clone_from(&renamed.name);
             }
-            self.emit(
-                origin,
-                Target::All,
-                ServerEvent::Session(self.session.clone()),
-            );
+            self.emit_session(origin);
         }
         self.emit(origin, Target::All, self.presets_event());
     }
@@ -821,12 +813,7 @@ impl Engine {
         {
             return self.reply_error(origin, format!("no preset named {name:?}"));
         }
-        let mut hidden: Vec<String> = self
-            .preset_hidden
-            .iter()
-            .filter(|n| *n != name)
-            .cloned()
-            .collect();
+        let mut hidden: Vec<String> = self.hidden_without(name);
         if !show {
             hidden.push(name.to_owned());
             hidden.sort();
@@ -897,9 +884,7 @@ impl Engine {
         };
         match self.store.save(name, &state).await {
             Ok(saved) => {
-                if let Err(i) = self.preset_names.binary_search(&saved.name) {
-                    self.preset_names.insert(i, saved.name.clone());
-                }
+                self.add_preset_name(&saved.name);
                 self.emit(origin, Target::All, self.presets_event());
                 self.recall(origin, saved);
             }
@@ -953,15 +938,7 @@ impl Engine {
                 }
                 match result {
                     Ok(Some(effective)) => {
-                        self.forward(effective);
-                        self.emit(
-                            origin,
-                            Target::All,
-                            ServerEvent::Changed {
-                                params: vec![effective],
-                            },
-                        );
-                        self.refresh_modified(origin);
+                        self.commit(origin, effective);
                     }
                     Ok(None) => {}
                     Err(e) => self.reply_error(origin, e.to_string()),
@@ -1034,11 +1011,7 @@ impl Engine {
                 }
                 if self.session.device.as_ref() != Some(&info) {
                     self.session.device = Some(info);
-                    self.emit(
-                        origin,
-                        Target::All,
-                        ServerEvent::Session(self.session.clone()),
-                    );
+                    self.emit_session(origin);
                 }
             }
             DeviceEvent::Synced(params) => {
@@ -1112,11 +1085,7 @@ impl Engine {
                     }
                     if connection == ConnectionStatus::Demo && self.session.device.take().is_some()
                     {
-                        self.emit(
-                            origin,
-                            Target::All,
-                            ServerEvent::Session(self.session.clone()),
-                        );
+                        self.emit_session(origin);
                     }
                 }
             }

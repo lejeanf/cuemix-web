@@ -25,7 +25,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::body::{check_json_content_type, parse_json};
+use super::body::{check_json_content_type, parse_json, refuse};
 use super::server::{origin_allowed, AppState, WebConfig};
 
 /// Header the UI sends with the install request. A plain cross-site form
@@ -379,10 +379,6 @@ pub(super) async fn status(State(app): State<AppState>, headers: HeaderMap) -> R
     Json(status_json(&app.cfg).await).into_response()
 }
 
-fn refuse(status: StatusCode, message: &str) -> (StatusCode, String) {
-    (status, message.to_owned())
-}
-
 /// Body of `PUT /api/update/prefs`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -428,19 +424,10 @@ pub(super) async fn put_prefs(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !origin_allowed(&headers, &app.cfg) {
-        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    if let Some(refused) = write_guard(&app, &headers, &body) {
+        return refused;
     }
-    if !headers.contains_key(INSTALL_HEADER) {
-        return (StatusCode::FORBIDDEN, "missing x-cuemix-update header").into_response();
-    }
-    if !super::admin::is_admin(&headers, &app.cfg) {
-        return (StatusCode::UNAUTHORIZED, super::admin::NOT_PAIRED).into_response();
-    }
-    // Same order as `body.rs`: size, then content type (the rest is in `save_prefs`).
-    if body.len() > MAX_BODY_BYTES {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "body is too large").into_response();
-    }
+    // Same order as `body.rs`: size (above), then content type (the rest is in `save_prefs`).
     if let Err(refused) = check_json_content_type(&headers) {
         return refused.into_response();
     }
@@ -531,7 +518,7 @@ pub(super) async fn queue_install(
             if cmp_versions(tag, &view.floor) == Ordering::Less {
                 return refuse(
                     StatusCode::BAD_REQUEST,
-                    &format!(
+                    format!(
                         "releases older than v{} cannot be installed: they lack security or serious bug fixes",
                         view.floor
                     ),
@@ -549,7 +536,7 @@ pub(super) async fn queue_install(
     if let Some(secs) = gate.remaining() {
         return refuse(
             StatusCode::TOO_MANY_REQUESTS,
-            &format!("an install was just requested: try again in {secs} s"),
+            format!("an install was just requested: try again in {secs} s"),
         );
     }
     match queue_request(&u.request_file, &content).await {
@@ -571,24 +558,33 @@ pub(super) async fn queue_install(
     }
 }
 
+/// Checks shared by both update writes, in order: origin, the `x-cuemix-update` header, admin
+/// pairing, then the body size (before its content type).
+fn write_guard(app: &AppState, headers: &HeaderMap, body: &[u8]) -> Option<Response> {
+    if !origin_allowed(headers, &app.cfg) {
+        return Some((StatusCode::FORBIDDEN, "origin not allowed").into_response());
+    }
+    if !headers.contains_key(INSTALL_HEADER) {
+        return Some((StatusCode::FORBIDDEN, "missing x-cuemix-update header").into_response());
+    }
+    if !super::admin::is_admin(headers, &app.cfg) {
+        return Some((StatusCode::UNAUTHORIZED, super::admin::NOT_PAIRED).into_response());
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return Some((StatusCode::PAYLOAD_TOO_LARGE, "body is too large").into_response());
+    }
+    None
+}
+
 pub(super) async fn install(
     State(app): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !origin_allowed(&headers, &app.cfg) {
-        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    if let Some(refused) = write_guard(&app, &headers, &body) {
+        return refused;
     }
-    if !headers.contains_key(INSTALL_HEADER) {
-        return (StatusCode::FORBIDDEN, "missing x-cuemix-update header").into_response();
-    }
-    if !super::admin::is_admin(&headers, &app.cfg) {
-        return (StatusCode::UNAUTHORIZED, super::admin::NOT_PAIRED).into_response();
-    }
-    // No body is fine (newest of the channel); a body must say it is JSON (size is checked first).
-    if body.len() > MAX_BODY_BYTES {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "body is too large").into_response();
-    }
+    // No body is fine (newest of the channel); a body must say it is JSON.
     if !body.iter().all(u8::is_ascii_whitespace) {
         if let Err(refused) = check_json_content_type(&headers) {
             return refused.into_response();
