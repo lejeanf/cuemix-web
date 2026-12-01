@@ -12,6 +12,12 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Changed
+- Internal: unused 8.24 range constants removed, test-only helpers marked `#[cfg(test)]`, one
+  `wait_until` for the engine and the OSC bridge, and the copied test helpers (scratch
+  directories, OSC sockets, raw HTTP requests, fake plug servers) shared. No behaviour change
+  (`docs/SIMPLIFICATION-REVIEW.md`, PR 1).
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
