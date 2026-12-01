@@ -17,7 +17,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::engine::{EngineHandle, Envelope, Origin, Shutdown};
+use crate::engine::{wait_until, EngineHandle, Envelope, Origin, Shutdown};
 use crate::osc::address;
 use crate::power::ChannelPower;
 use crate::state::{Param, ServerEvent};
@@ -541,13 +541,6 @@ fn dump_datagrams(params: &[Param], power: Option<&(ChannelPower, ChannelPower)>
         msgs.extend(address::power_feedback(main, phones));
     }
     encode_chunks(&msgs)
-}
-
-async fn wait_until(deadline: Option<Instant>) {
-    match deadline {
-        Some(d) => tokio::time::sleep_until(d).await,
-        None => std::future::pending().await,
-    }
 }
 
 /// Cheap iterative pre-scan of raw bytes: `false` when bundles nest deeper than

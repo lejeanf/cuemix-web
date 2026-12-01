@@ -1125,7 +1125,7 @@ impl Engine {
 }
 
 /// Sleep until `deadline` (never, when there is none).
-async fn wait_until(deadline: Option<tokio::time::Instant>) {
+pub(crate) async fn wait_until(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(d) => tokio::time::sleep_until(d).await,
         None => std::future::pending().await,
@@ -1144,20 +1144,10 @@ fn volume_channel(param: &Param) -> Option<PowerChannel> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tmp(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        std::env::temp_dir().join(format!(
-            "cuemix-engine-{tag}-{}-{nanos}",
-            std::process::id()
-        ))
-    }
+    use crate::presets::test_dir;
 
     async fn setup(tag: &str) -> (EngineHandle, DeviceLink, PathBuf) {
-        let dir = tmp(tag);
+        let dir = test_dir("engine", tag);
         let cfg = EngineConfig::for_dir(Topology::default(), &dir);
         let (h, l, _task) = start(cfg).await;
         (h, l, dir)

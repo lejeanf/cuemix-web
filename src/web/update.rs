@@ -603,14 +603,7 @@ pub(super) async fn install(
 mod tests {
     use super::*;
     use crate::config::Update;
-
-    fn tmp(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        std::env::temp_dir().join(format!("cuemix-upd-{tag}-{}-{nanos}", std::process::id()))
-    }
+    use crate::presets::test_dir;
 
     fn cfg_in(dir: &Path) -> WebConfig {
         WebConfig {
@@ -651,7 +644,7 @@ mod tests {
     }
 
     async fn setup(tag: &str, status: Option<String>) -> (WebConfig, PathBuf) {
-        let dir = tmp(tag);
+        let dir = test_dir("upd", tag);
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let cfg = cfg_in(&dir);
         if let Some(s) = status {
@@ -662,7 +655,7 @@ mod tests {
 
     #[tokio::test]
     async fn result_codes_map_to_outcomes() {
-        let dir = tmp("result");
+        let dir = test_dir("upd", "result");
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let p = dir.join("r");
         tokio::fs::write(&p, "5 2026-11-15T20:00:00Z\n")
@@ -1127,18 +1120,18 @@ mod tests {
 
     // ------------------------------------------------------------ HTTP ---
 
-    async fn http(
+    /// Raw HTTP/1.1 request; `headers` are extra `name: value\r\n` lines.
+    async fn raw(
         addr: std::net::SocketAddr,
         method: &str,
         path: &str,
-        header: bool,
+        headers: &str,
         body: &str,
     ) -> (u16, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let hdr = if header { "x-cuemix-update: 1\r\n" } else { "" };
         let req = format!(
-            "{method} {path} HTTP/1.1\r\nhost: {addr}\r\n{hdr}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nhost: {addr}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         );
         s.write_all(req.as_bytes()).await.unwrap();
@@ -1153,23 +1146,45 @@ mod tests {
         (code, body)
     }
 
-    #[tokio::test]
-    async fn routes_enforce_the_header_and_the_body_limit() {
-        let (cfg, dir) = setup("http", Some(status_text("0.6.0", true))).await;
+    /// JSON request, with or without the `x-cuemix-update` header.
+    async fn http(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        header: bool,
+        body: &str,
+    ) -> (u16, String) {
+        let hdr = if header { "x-cuemix-update: 1\r\n" } else { "" };
+        let headers = format!("{hdr}content-type: application/json\r\n");
+        raw(addr, method, path, &headers, body).await
+    }
+
+    /// Serve the whole app on a loopback port; keep the trigger alive while testing.
+    async fn start(
+        cfg: &WebConfig,
+        dir: &Path,
+    ) -> (std::net::SocketAddr, crate::engine::ShutdownTrigger) {
         let (engine, _link, _task) = crate::engine::start(crate::engine::EngineConfig::for_dir(
             crate::state::Topology::default(),
-            &dir,
+            dir,
         ))
         .await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let (_trigger, shutdown) = crate::engine::shutdown_channel();
+        let (trigger, shutdown) = crate::engine::shutdown_channel();
         tokio::spawn(super::super::server::serve(
             listener,
             engine,
             cfg.clone(),
             shutdown,
         ));
+        (addr, trigger)
+    }
+
+    #[tokio::test]
+    async fn routes_enforce_the_header_and_the_body_limit() {
+        let (cfg, dir) = setup("http", Some(status_text("0.6.0", true))).await;
+        let (addr, _trigger) = start(&cfg, &dir).await;
 
         let (code, body) = http(addr, "GET", "/api/update", false, "").await;
         assert_eq!(code, 200);
@@ -1316,7 +1331,7 @@ mod tests {
         assert!(!valid_tag(&format!("{at_limit}a")));
     }
 
-    /// Raw request with a chosen `Content-Type` (none when `ct` is `None`).
+    /// Request with the update header and a chosen `Content-Type` (none when `ct` is `None`).
     async fn http_ct(
         addr: std::net::SocketAddr,
         method: &str,
@@ -1324,41 +1339,24 @@ mod tests {
         ct: Option<&str>,
         body: &str,
     ) -> u16 {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
         let ct = ct
             .map(|c| format!("content-type: {c}\r\n"))
             .unwrap_or_default();
-        let req = format!(
-            "{method} {path} HTTP/1.1\r\nhost: {addr}\r\nx-cuemix-update: 1\r\n{ct}content-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        s.write_all(req.as_bytes()).await.unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).await.unwrap();
-        out.split_whitespace()
-            .nth(1)
-            .and_then(|c| c.parse().ok())
-            .unwrap_or(0)
+        raw(
+            addr,
+            method,
+            path,
+            &format!("x-cuemix-update: 1\r\n{ct}"),
+            body,
+        )
+        .await
+        .0
     }
 
     #[tokio::test]
     async fn bodies_need_a_json_content_type() {
         let (cfg, dir) = setup("ctype", Some(status_text("0.6.0", true))).await;
-        let (engine, _link, _task) = crate::engine::start(crate::engine::EngineConfig::for_dir(
-            crate::state::Topology::default(),
-            &dir,
-        ))
-        .await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (_trigger, shutdown) = crate::engine::shutdown_channel();
-        tokio::spawn(super::super::server::serve(
-            listener,
-            engine,
-            cfg.clone(),
-            shutdown,
-        ));
+        let (addr, _trigger) = start(&cfg, &dir).await;
 
         let prefs = r#"{"show_prerelease":true}"#;
         for ct in [
