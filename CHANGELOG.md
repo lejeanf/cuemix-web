@@ -12,6 +12,12 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Changed
+- Web UI, internal: unused strings and helpers removed, the Simple view's Monitor and Phones
+  cards and the Output tab's two volume knobs each drawn once, the volume-knob curve and
+  date formatting shared, and one wheel/arrow-key step routine in `Knob`. Same look and
+  behaviour; the bundle is about 2 KB smaller (`docs/SIMPLIFICATION-REVIEW.md`, PR 4).
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
