@@ -856,11 +856,6 @@ pub enum Command {
         ch: u16,
         label: Option<ChannelLabel>,
     },
-    /// Start the room test (`[measure]` in the config): noise from the user's
-    /// MPD, other inputs muted, EQ flat, everything restored afterwards.
-    MeasureStart,
-    /// End the room test early (idempotent).
-    MeasureStop,
     /// Monitor / Phones on or off: a fade run by the engine (and, for Main, the speaker
     /// plug when one is set up), see `crate::power`.
     Power {
@@ -926,8 +921,6 @@ impl Command {
             Self::SetOscSettings { settings } => settings.validate().map(|_| ()),
             Self::Set(_)
             | Self::ListPresets
-            | Self::MeasureStart
-            | Self::MeasureStop
             | Self::Power { .. }
             | Self::TestSpeakerPlug { .. } => Ok(()),
             Self::SetReturnLevel { db, .. } => {
@@ -979,8 +972,6 @@ pub enum ServerEvent {
     /// meter points). Sent on connect when known and on every change; an
     /// empty list means "unknown" (demo mode, link lost).
     Patch { sources: Vec<u8> },
-    /// Room-test state (sent on connect and at every change).
-    Measure(MeasureStatus),
     /// On/off and fading state of Monitor and Phones (on connect and on every change; not part
     /// of the device state, so it never touches the "Modified" flag).
     Power {
@@ -1016,41 +1007,6 @@ pub enum ServerEvent {
 pub enum NoticeLevel {
     Info,
     Warning,
-}
-
-/// Where the room test stands (`ServerEvent::Measure`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MeasureState {
-    /// `[measure] mpd` not configured, no device identified, or link not online.
-    #[default]
-    Unavailable,
-    Idle,
-    /// Mixer snapshot taken; muting, flattening, asking MPD to play.
-    Starting,
-    /// The user's music is paused and the room is quiet: the phone records its
-    /// background now (a few seconds, then `Playing`).
-    Quiet,
-    /// The noise plays (MPD confirmed): the phone records now.
-    Playing,
-    /// Undoing everything.
-    Restoring,
-    /// Failed (see `message`); what could be restored has been. `Idle` follows.
-    Error,
-}
-
-/// Payload of `ServerEvent::Measure`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct MeasureStatus {
-    pub state: MeasureState,
-    /// Mixer inputs that carry the MPD signal (`[measure] source_inputs`).
-    #[serde(default)]
-    pub source: Vec<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    /// RFC 3339 UTC time at which the watchdog ends a running test.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<String>,
 }
 
 /// Top-bar data: active preset and whether the live state diverges from it.

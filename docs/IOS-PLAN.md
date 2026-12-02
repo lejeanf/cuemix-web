@@ -17,7 +17,7 @@ cuemix-web; it does not replace it.
 | Q7 | Build path | **GitHub Actions + TestFlight**, Apple Developer Program; your Mac for one-time setup and device logs |
 | Q8 | Name | **Cue Desk**. "CueMix", "MOTU" and "UltraLite" are MOTU's names: not in the app name or icon; the description may say "for the MOTU UltraLite-mk5" |
 | Q9 | Extras | **iPad layout** and **Apple Watch** after 1.0 (phase 11). No Live Activity for now |
-| Q10 | Room test | **In the app**, with the microphone permission, through the web view (phase 8) |
+| Q10 | Room test | **Dropped**: the room test was removed from the server (never finished), so the app has none |
 | Q11 | Phone-width web | **Bottom tab bar** like the app; desktop keeps the top tabs |
 | Q13 | Look | **iOS system style for the frame** (tab bar, sheets, settings), **shared tokens for the content** (cards, knobs, meters, colours) |
 | Q14 | Browsers' remembered levels | **Dropped** at server 0.6.0, no import (worst case: one On fades to -70 dB) |
@@ -80,15 +80,12 @@ cuemix-web's UI is about 7,600 lines of Svelte (19 components). The app is:
 
 - **Native SwiftUI** for what you touch daily: the Simple view, controls, widgets, Siri.
 - **The server's own web UI inside the app** (`WKWebView`) for the Advanced view: mixer, input,
-  output, EQ, dynamics, probe and room test. It always matches the server's version, and a
+  output, EQ, dynamics and probe. It always matches the server's version, and a
   server update needs no app update. Any Advanced screen can later move to native, one at a time,
   if it feels too "web" (EQ is the likely first).
 
 Limits of the web view, handled in phase 8:
 
-- **Room test**: the analysis runs in the browser code (ARCHITECTURE D28), so it runs in the web
-  view, not natively. It needs HTTPS (in place), the iOS microphone permission, and the app kept
-  open: the server stops a test when the client that started it disconnects.
 - **Two connections**: the web view opens its own `/ws`. The app pauses it (and its meters) when
   the Advanced tab is not visible, so the phone never streams meters twice.
 
@@ -98,8 +95,7 @@ Limits of the web view, handled in phase 8:
 
 - **Simple view (native)**: the two knobs (Monitor, Phones) with their meters, the two on/off
   buttons (the fade runs on the server, §5.2), the preset picker. Same content and look as the
-  web Simple view (§6b). The room test button appears in phase 8, when the room test is
-  available in the app.
+  web Simple view (§6b).
   - Haptic tick every 1 dB while turning, not every frame.
   - VoiceOver: each knob is "adjustable", 1 dB per swipe.
   - Dynamic Type: at the largest accessibility sizes the two knobs stack vertically, like the
@@ -194,8 +190,7 @@ the full snapshot is too slow for that. New routes:
   flag (`hidden`) is only in the WebSocket `presets` event so far, so a preset control or widget
   that should follow it needs `hidden` added to the summary first.
 - `POST /api/v1/command`: only the commands quick access needs: set `main_vol` / `phones_vol`,
-  `power`, `load_preset`. Everything else is refused (400). In particular the room test can never
-  start from it: a test is tied to the WebSocket client that started it. Clients must send
+  `power`, `load_preset`. Everything else is refused (400). Clients must send
   `Content-Type: application/json` (415 otherwise) and a body of at most 16 KiB (413 otherwise).
   - It answers with the real result (200, or 4xx with the reason). Today the engine sends errors
     only over the WebSocket of the client that caused them, so phase 1 adds an engine request that
@@ -295,7 +290,7 @@ The app is used at home only: no public access, no tokens, no pairing; the serve
 (ARCHITECTURE §6) is unchanged.
 
 - **HTTPS**: the home address is served over HTTPS with a trusted certificate (checked
-  2026-11-16), so App Transport Security needs no exception and the room test microphone works.
+  2026-11-16), so App Transport Security needs no exception.
   The app accepts only `https://` addresses.
 - **Local Network permission**: the address resolves to a LAN address, so iOS asks for the Local
   Network permission. Only the app can trigger that prompt; controls and widgets inherit the app's
@@ -343,8 +338,8 @@ docs/UI-PARITY.md        the web ↔ iOS parity map (§6b)
   `group.io.github.lejeanf.cuedesk`. No real hostname or address in any tracked file; fixtures and
   defaults use `.example` names and 192.0.2.x.
 - Required files: `PrivacyInfo.xcprivacy` (the app uses `UserDefaults`, an API Apple requires a
-  reason for), `ITSAppUsesNonExemptEncryption = NO` (only standard HTTPS), usage texts for the
-  Local Network and the microphone.
+  reason for), `ITSAppUsesNonExemptEncryption = NO` (only standard HTTPS), usage text for the
+  Local Network.
 
 ## 6b. Web and iOS stay in step (one product, two surfaces)
 
@@ -378,7 +373,7 @@ knobs", dB text formatting, meter decoding and colours. The fade curve vectors r
 
 | Web | iOS | Mirrored |
 |---|---|---|
-| `Remote.svelte` (Simple view) | `SimpleView.swift` | layout, knobs, meters, on/off, presets (room test button from phase 8) |
+| `Remote.svelte` (Simple view) | `SimpleView.swift` | layout, knobs, meters, on/off, presets |
 | `Knob.svelte` | `KnobView.swift` | look, drag, accessibility |
 | `Meter.svelte` | `MeterView.swift` | colours, scale, peak hold |
 | `PresetPicker.svelte` | preset sheet | Load per preset, `hidden` filter, current preset |
@@ -510,7 +505,7 @@ unlocking, live values return within 2 s.
 
 | # | Phase | Delivers | Done when | Est. |
 |---|---|---|---|---|
-| 8 | Advanced view | Native bottom tabs opening the web pages (`?embed`; the phone-width web bottom tabs already exist), room test with the microphone, web view `/ws` paused when hidden | Every Advanced feature works in the app; a room test completes on your iPhone | 2–3 |
+| 8 | Advanced view | Native bottom tabs opening the web pages (`?embed`; the phone-width web bottom tabs already exist), web view `/ws` paused when hidden | Every Advanced feature works in the app | 2–3 |
 | 9 | Polish (+ widget push if chosen) | §8 checks, accessibility pass, icon (two or three proposals for you to pick) | Targets met; audit clean | 1–2 |
 | 10 | Release | `ios-v1.0.0`; README, ARCHITECTURE, CHANGELOG | You accept | 1 |
 | 11 | After 1.0 | iPad layout; Apple Watch app | Planned separately | — |

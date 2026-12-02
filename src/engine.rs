@@ -44,8 +44,7 @@ use crate::plug::{self, PlugState, PlugTransport, SpeakerPlugSettings};
 use crate::power::{self, FadeDir, PowerChannel, Remembered};
 use crate::presets::{self, PresetStore};
 use crate::state::{
-    Command, DeviceInfo, Labels, MeasureState, MeasureStatus, MotuState, Param, Preset,
-    ServerEvent, SessionInfo, Topology,
+    Command, DeviceInfo, Labels, MotuState, Param, Preset, ServerEvent, SessionInfo, Topology,
 };
 
 mod osc;
@@ -174,14 +173,8 @@ enum Request {
         command: Command,
     },
     Initial(oneshot::Sender<Vec<ServerEvent>>),
-    /// From `measure`: register its control channel.
-    MeasureAttach(mpsc::Sender<MeasureRequest>),
     /// From the OSC bridge: register the channel `OscApply` goes to.
     OscAttach(mpsc::Sender<OscApply>),
-    /// From `measure`: the room-test state changed.
-    MeasureStatus(MeasureStatus),
-    /// A Web client disconnected.
-    ClientGone(Origin),
     /// `GET /api/v1/summary`.
     Summary(oneshot::Sender<Summary>),
     /// `POST /api/v1/command`: runs like a client command, but the outcome goes back to the
@@ -240,13 +233,6 @@ pub struct Summary {
     pub motu: MotuSummary,
 }
 
-/// What the engine forwards to the room-test task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MeasureRequest {
-    Start,
-    Stop,
-}
-
 /// Cheap, cloneable handle used by the Web and OSC bridges.
 #[derive(Debug, Clone)]
 pub struct EngineHandle {
@@ -284,27 +270,9 @@ impl EngineHandle {
         self.ask(Request::Initial).await
     }
 
-    /// Room test: register the channel `MeasureStart` / `MeasureStop` go to.
-    pub async fn measure_attach(
-        &self,
-        tx: mpsc::Sender<MeasureRequest>,
-    ) -> Result<(), EngineClosed> {
-        self.send(Request::MeasureAttach(tx)).await
-    }
-
     /// OSC bridge: register the channel live settings changes go to.
     pub async fn osc_attach(&self, tx: mpsc::Sender<OscApply>) -> Result<(), EngineClosed> {
         self.send(Request::OscAttach(tx)).await
-    }
-
-    /// Room test: publish its state to every client (and to later connects).
-    pub async fn measure_status(&self, status: MeasureStatus) -> Result<(), EngineClosed> {
-        self.send(Request::MeasureStatus(status)).await
-    }
-
-    /// A Web client's connection ended: a room test it started is stopped.
-    pub async fn client_gone(&self, origin: Origin) -> Result<(), EngineClosed> {
-        self.send(Request::ClientGone(origin)).await
     }
 
     /// Short-API summary (`GET /api/v1/summary`).
@@ -451,10 +419,7 @@ pub async fn start_with(
         session: SessionInfo::default(),
         active: None,
         labels,
-        measure: MeasureStatus::default(),
         patch: Vec::new(),
-        measure_tx: None,
-        measure_owner: None,
         labels_file: cfg.labels_file,
         power: sequence::PowerState::new(remembered, cfg.power_file),
         plug: sequence::PlugRuntime::new(
@@ -526,13 +491,8 @@ struct Engine {
     session: SessionInfo,
     active: Option<Preset>,
     labels: Labels,
-    /// Room-test state, replayed to every new client.
-    measure: MeasureStatus,
     /// Last patch table read from the device (empty = unknown), replayed to new clients.
     patch: Vec<u8>,
-    measure_tx: Option<mpsc::Sender<MeasureRequest>>,
-    /// Web client that started the running room test.
-    measure_owner: Option<Origin>,
     labels_file: PathBuf,
     /// Monitor / Phones fades, remembered levels, Main's plug sequence.
     power: sequence::PowerState,
@@ -578,22 +538,7 @@ impl Engine {
                     Some(Request::Api { command, reply }) => {
                         let _ = reply.send(self.on_api(command).await);
                     }
-                    Some(Request::MeasureAttach(tx)) => self.measure_tx = Some(tx),
                     Some(Request::OscAttach(tx)) => self.on_osc_attach(tx),
-                    Some(Request::MeasureStatus(status)) => {
-                        if matches!(status.state, MeasureState::Idle | MeasureState::Unavailable) {
-                            self.measure_owner = None;
-                        }
-                        self.measure = status.clone();
-                        self.emit(Origin::System, Target::All, ServerEvent::Measure(status));
-                    }
-                    Some(Request::ClientGone(origin)) => {
-                        // Only the client that started the test ends it.
-                        if self.measure_owner == Some(origin) {
-                            self.measure_owner = None;
-                            self.on_measure(origin, MeasureRequest::Stop);
-                        }
-                    }
                     // Every handle dropped: shut down.
                     None => break,
                 },
@@ -688,7 +633,6 @@ impl Engine {
             self.snapshot(),
             ServerEvent::Labels(self.labels.clone()),
             self.presets_event(),
-            ServerEvent::Measure(self.measure.clone()),
         ];
         events.push(self.power_event());
         events.push(self.plug_event());
@@ -892,36 +836,12 @@ impl Engine {
         }
     }
 
-    /// `MeasureStart` / `MeasureStop`: checked here, run by `measure`.
-    fn on_measure(&mut self, origin: Origin, request: MeasureRequest) {
-        if request == MeasureRequest::Start {
-            match self.measure.state {
-                MeasureState::Idle => {}
-                MeasureState::Unavailable => {
-                    return self.reply_error(origin, "room test is not available".into())
-                }
-                _ => return self.reply_error(origin, "a room test is already running".into()),
-            }
-        }
-        let sent = self
-            .measure_tx
-            .as_ref()
-            .is_some_and(|tx| tx.try_send(request).is_ok());
-        if !sent && request == MeasureRequest::Start {
-            self.reply_error(origin, "room test is not available".into());
-        } else if sent && request == MeasureRequest::Start && matches!(origin, Origin::Web(_)) {
-            self.measure_owner = Some(origin);
-        }
-    }
-
     async fn on_command(&mut self, origin: Origin, command: Command) {
         // Last line of defence: whatever the entry point (WebSocket, HTTP API, OSC) already did.
         if let Err(e) = command.validate() {
             return self.reply_error(origin, e);
         }
         match command {
-            Command::MeasureStart => self.on_measure(origin, MeasureRequest::Start),
-            Command::MeasureStop => self.on_measure(origin, MeasureRequest::Stop),
             Command::Power { channel, on } => self.on_power(channel, on),
             Command::SetReturnLevel { channel, db } => self.on_return_level(channel, db),
             Command::SetSpeakerPlug { settings } => self.on_set_speaker_plug(origin, settings),
@@ -1628,8 +1548,8 @@ mod tests {
         );
 
         let init = h.initial_events().await.unwrap();
-        // Snapshot, labels, presets, room-test state, power, speaker plug, OSC settings.
-        assert_eq!(init.len(), 7);
+        // Snapshot, labels, presets, power, speaker plug, OSC settings.
+        assert_eq!(init.len(), 6);
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
@@ -1654,9 +1574,9 @@ mod tests {
             .await
             .unwrap();
         let init = h.initial_events().await.unwrap();
-        assert_eq!(init.len(), 8);
+        assert_eq!(init.len(), 7);
         assert_eq!(
-            init[7],
+            init[6],
             ServerEvent::Patch {
                 sources: table.clone()
             }
