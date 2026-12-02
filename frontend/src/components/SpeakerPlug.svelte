@@ -193,29 +193,17 @@
         <small class={result.ok ? 'ok' : 'err'}>{(result.ok ? S.plug.resultOk : S.plug.resultFail)(result.on, result.message)}</small>
       {/if}
       {#if replyErr}<small class="err" role="alert">{replyErr}</small>{/if}
-      {#if justSaved && !dirty}<small class="ok">{S.plug.saved}</small>{/if}
-      {#if !store.ready}<small class="warn">{S.plug.noServer}</small>{/if}
+      {#if justSaved && !dirty}<small class="ok">{S.dialog.saved}</small>{/if}
+      {#if !store.ready}<small class="warn">{S.dialog.noServer}</small>{/if}
     </div>
 
     <div class="row">
-      <button type="button" class="primary" disabled={!store.ready || problem !== null || !dirty || saving} onclick={save}>{saving ? S.plug.saving : S.plug.save}</button>
-      <button type="button" onclick={close}>{dirty ? S.plug.cancel : S.plug.close}</button>
+      <button type="button" class="primary" disabled={!store.ready || problem !== null || !dirty || saving} onclick={save}>{saving ? S.dialog.saving : S.dialog.save}</button>
+      <button type="button" onclick={close}>{dirty ? S.dialog.cancel : S.dialog.close}</button>
     </div>
 </div>
 
 <style>
-  label.sw {
-    flex-direction: row;
-    align-items: center;
-    gap: 10px;
-    font-size: 14px;
-    color: var(--text);
-  }
-  label.sw input {
-    width: 20px;
-    height: 20px;
-    accent-color: var(--cyan);
-  }
   label.sw.small {
     font-size: 13px;
     margin-top: -6px;

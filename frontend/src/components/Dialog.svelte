@@ -116,6 +116,19 @@
     font-size: 12px;
     color: var(--text-dim);
   }
+  /* A checkbox with its text on one line. */
+  .dlg :global(label.sw) {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+    color: var(--text);
+  }
+  .dlg :global(label.sw input) {
+    width: 20px;
+    height: 20px;
+    accent-color: var(--cyan);
+  }
   .dlg :global(select),
   .dlg :global(input[type='text']),
   .dlg :global(input[type='number']) {

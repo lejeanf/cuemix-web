@@ -8,6 +8,8 @@
 //               0 → -inf · 0.5 → -16.9 dB · 0.75 → 0 dB · 1.0 → +12 dB
 //   trims     : dB(p) = dB_mix(p · 0.75), 1.0 → 0 dB, floor at TRIM_MIN_DB
 
+import { TRIM_MIN_DB } from './protocol';
+
 export const UNITY_POS = 0.75;
 export const MAX_DB = 12;
 
@@ -45,8 +47,6 @@ export function dbToPos(db: number): number {
 
 /** Linear gain → dB. */
 export const gainToDb = (gain: number): number => (gain <= 0 ? -Infinity : 20 * Math.log10(gain));
-/** dB → linear gain. */
-export const dbToGain = (db: number): number => (db === -Infinity ? 0 : 10 ** (db / 20));
 
 /** Trim taper (main / phones): position → dB, never below `floorDb`. */
 export function trimPosToDb(pos: number, floorDb: number): number {
@@ -77,6 +77,15 @@ export function volKnobFromNorm(n: number, floorDb: number): number {
   const p0 = trimDbToPos(floorDb);
   return Math.min(0, trimPosToDb(p0 + c * (1 - p0), floorDb));
 }
+
+/** Monitor and Phones knobs: `volKnob*` with the trim floor (`Knob` `curve` prop). */
+export const VOL_CURVE = {
+  toNorm: (db: number) => volKnobToNorm(db, TRIM_MIN_DB),
+  fromNorm: (n: number) => volKnobFromNorm(n, TRIM_MIN_DB),
+};
+
+/** Whole-dB label of a volume knob: "-18 dB". */
+export const dbText = (db: number): string => `${formatDb(db, 0)} dB`;
 
 /** Human label: "-inf", "-6.0", "+3.5" (dB). */
 export function formatDb(db: number, digits = 1): string {
