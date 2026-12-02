@@ -33,8 +33,8 @@
 
 use super::protocol::{Frame, ProtocolError, Value, ValueKind};
 use crate::state::{
-    dsp_limits, eq_band_mode_allowed, ClockSource, OpticalMode, Param, SampleRate,
-    OUTPUT_EQ_UNUSED_SLOT,
+    self, dsp_limits, eq_band_mode_allowed, eq_parts, ClockSource, EqField, OpticalMode, Param,
+    SampleRate, OUTPUT_EQ_UNUSED_SLOT,
 };
 
 /// One row of the property table.
@@ -72,9 +72,9 @@ const fn entry(
 
 // Property ids used by the encoders/decoders below.
 const P_OUTPUT_TRIM: u16 = 5000;
-const P_INPUT_GAIN: u16 = 5001;
+pub(crate) const P_INPUT_GAIN: u16 = 5001;
 const P_INPUT_PHASE: u16 = 5002;
-const P_INPUT_PAD: u16 = 5003;
+pub(crate) const P_INPUT_PAD: u16 = 5003;
 const P_INPUT_48V: u16 = 5004;
 const P_MAIN_TRIM: u16 = 5011;
 const P_MONO: u16 = 5018;
@@ -105,11 +105,11 @@ const P_REVERB_WIDTH: u16 = 1033;
 const P_REVERB_PRESET: u16 = 1034;
 
 /// Input EQ bands per channel (channels = [`N_INPUTS`]).
-const N_IN_EQ_BANDS: u16 = 4;
+const N_IN_EQ_BANDS: u16 = state::INPUT_EQ_BANDS as u16;
 /// Outputs with an EQ.
-const N_OUT_EQ: u16 = 12;
+const N_OUT_EQ: u16 = state::OUTPUT_EQ_OUTPUTS as u16;
 /// Output EQ bands per output.
-const N_OUT_EQ_BANDS: u16 = 3;
+const N_OUT_EQ_BANDS: u16 = state::OUTPUT_EQ_BANDS as u16;
 /// Inputs with a compressor.
 const N_COMPS: u16 = 8;
 /// Inputs with a gate (the mic inputs).
@@ -122,7 +122,7 @@ const N_MICS: u16 = 2;
 /// Output trim indices of the headphone pair (left, right).
 const PHONES_L: u16 = 10;
 /// Analog line outputs with a trim, before the phones pair (indices 0..=9).
-const N_LINE_OUTPUTS: u16 = 10;
+const N_LINE_OUTPUTS: u16 = state::OUTPUT_TRIMS as u16;
 /// Prop 5000 index of each analog output in UI order (Main 1, Main 2,
 /// Line 3 … Line 10): the device indexes its DACs in hardware order, where
 /// Line 5-10 come first (CueMix 5 `LocalOutputs`).
@@ -140,11 +140,12 @@ fn output_from_trim_index(index: u16) -> Option<u16> {
 }
 const PHONES_R: u16 = 11;
 /// Mic input gain ceiling in dB (line inputs stop at 20 dB).
-const GAIN_MAX_DB: f64 = 74.0;
+const GAIN_MAX_DB: f64 = state::PREAMP_GAIN_MAX_DB;
 /// Line input gain ceiling in dB.
-const LINE_GAIN_MAX_DB: f64 = 20.0;
+const LINE_GAIN_MAX_DB: f64 = state::LINE_GAIN_MAX_DB;
 /// Output trim attenuation range: `0..=100` = `0..-100` dB.
-const TRIM_MAX: u8 = 100;
+// `-TRIM_MIN_DB` is a whole number in 0..=255: the cast is exact.
+const TRIM_MAX: u8 = -state::TRIM_MIN_DB as u8;
 
 use ValueKind::{Fixed as F, Str32 as S, I16 as W, U32 as L, U8 as B};
 
@@ -338,14 +339,6 @@ pub fn kind_of(prop_id: u16) -> Option<ValueKind> {
         .map(|e| e.kind)
 }
 
-fn bool_frame(prop_id: u16, index: u16, on: bool) -> Frame {
-    Frame {
-        prop_id,
-        index,
-        value: Value::U8(u8::from(on)),
-    }
-}
-
 fn require_finite(v: f64) -> Result<f64, ProtocolError> {
     if v.is_finite() {
         Ok(v)
@@ -379,20 +372,12 @@ pub fn encode(param: &Param) -> Result<Vec<Frame>, ProtocolError> {
             };
             let gain = require_finite(db)?.clamp(0.0, max).round();
             // Integer in 0..=74: the cast is exact.
-            vec![Frame {
-                prop_id: P_INPUT_GAIN,
-                index: ch,
-                value: Value::U8(gain as u8),
-            }]
+            frame(P_INPUT_GAIN, ch, Value::U8(gain as u8))
         }
-        Param::Phase { ch, on } if ch < N_INPUTS => vec![bool_frame(P_INPUT_PHASE, ch, on)],
-        Param::Pad { ch, on } if ch < N_MICS => vec![bool_frame(P_INPUT_PAD, ch, on)],
-        Param::Phantom { ch, on } if ch < N_MICS => vec![bool_frame(P_INPUT_48V, ch, on)],
-        Param::MainVol { db } => vec![Frame {
-            prop_id: P_MAIN_TRIM,
-            index: 0,
-            value: Value::U8(db_to_trim(db)?),
-        }],
+        Param::Phase { ch, on } if ch < N_INPUTS => frame(P_INPUT_PHASE, ch, Value::U8(on.into())),
+        Param::Pad { ch, on } if ch < N_MICS => frame(P_INPUT_PAD, ch, Value::U8(on.into())),
+        Param::Phantom { ch, on } if ch < N_MICS => frame(P_INPUT_48V, ch, Value::U8(on.into())),
+        Param::MainVol { db } => frame(P_MAIN_TRIM, 0, Value::U8(db_to_trim(db)?)),
         Param::PhonesVol { db } => {
             let trim = db_to_trim(db)?;
             [PHONES_L, PHONES_R]
@@ -413,14 +398,12 @@ pub fn encode(param: &Param) -> Result<Vec<Frame>, ProtocolError> {
             }],
             None => Vec::new(),
         },
-        Param::Mono { on } => vec![bool_frame(P_MONO, 0, on)],
-        Param::Talkback { on } => vec![bool_frame(P_TALKBACK_ENABLE, 0, on)],
+        Param::Mono { on } => frame(P_MONO, 0, Value::U8(on.into())),
+        Param::Talkback { on } => frame(P_TALKBACK_ENABLE, 0, Value::U8(on.into())),
         // Index 0 = optical input, 1 = output (CueMix 5 `kOpticalMode`).
-        Param::OpticalMode { output, mode } => vec![Frame {
-            prop_id: P_OPTICAL_MODE,
-            index: u16::from(output),
-            value: Value::U8(mode.code()),
-        }],
+        Param::OpticalMode { output, mode } => {
+            frame(P_OPTICAL_MODE, u16::from(output), Value::U8(mode.code()))
+        }
         // Input and output EQ are active (see `encode_eq_param`).
         Param::InputEqMode { .. }
         | Param::InputEqBypass { .. }
@@ -476,59 +459,21 @@ fn int32(v: u32) -> i32 {
 
 /// Decode an EQ frame (`base` = mode prop of the input or output EQ).
 fn decode_eq(frame: &Frame, output: bool) -> Option<Param> {
-    use Param as P;
     let (base, channels, bands) = if output {
         (P_OUT_EQ_MODE, N_OUT_EQ, N_OUT_EQ_BANDS)
     } else {
         (P_IN_EQ_MODE, N_INPUTS, N_IN_EQ_BANDS)
     };
     let (ch, band) = eq_slot(frame.index, channels, bands)?;
-    let p = match (frame.prop_id - base, &frame.value, output) {
-        (0, Value::U8(mode), false) => P::InputEqMode {
-            ch,
-            band,
-            mode: *mode,
-        },
-        (1, Value::U8(b), false) => P::InputEqBypass {
-            ch,
-            band,
-            on: *b != 0,
-        },
-        (2, Value::U32(hz), false) => P::InputEqFreq {
-            ch,
-            band,
-            hz: f64::from(int32(*hz)),
-        },
-        (3, Value::Fixed(db), false) => P::InputEqGain { ch, band, db: *db },
-        (4, Value::Fixed(o), false) => P::InputEqBw {
-            ch,
-            band,
-            octaves: *o,
-        },
-        (0, Value::U8(mode), true) => P::OutputEqMode {
-            ch,
-            band,
-            mode: *mode,
-        },
-        (1, Value::U8(b), true) => P::OutputEqBypass {
-            ch,
-            band,
-            on: *b != 0,
-        },
-        (2, Value::U32(hz), true) => P::OutputEqFreq {
-            ch,
-            band,
-            hz: f64::from(int32(*hz)),
-        },
-        (3, Value::Fixed(db), true) => P::OutputEqGain { ch, band, db: *db },
-        (4, Value::Fixed(o), true) => P::OutputEqBw {
-            ch,
-            band,
-            octaves: *o,
-        },
+    let field = match (frame.prop_id - base, &frame.value) {
+        (0, Value::U8(mode)) => EqField::Mode(*mode),
+        (1, Value::U8(b)) => EqField::Bypass(*b != 0),
+        (2, Value::U32(hz)) => EqField::Freq(f64::from(int32(*hz))),
+        (3, Value::Fixed(db)) => EqField::Gain(*db),
+        (4, Value::Fixed(o)) => EqField::Bw(*o),
         _ => return None,
     };
-    Some(p)
+    Some(field.param(output, ch, band))
 }
 
 /// Hardware frame → DSP / reverb / clock param (`None` = not one of them).
@@ -639,23 +584,15 @@ fn fixed_value(v: f64, limits: (f64, f64)) -> Result<Value, ProtocolError> {
 /// does not offer yield no frame.
 fn encode_eq_param(param: &Param) -> Result<Vec<Frame>, ProtocolError> {
     use dsp_limits as L;
-    use Param as P;
-    let (output, ch, band, field, value) = match *param {
-        P::InputEqMode { ch, band, mode } => (false, ch, band, 0, Value::U8(mode)),
-        P::InputEqBypass { ch, band, on } => (false, ch, band, 1, Value::U8(u8::from(on))),
-        P::InputEqFreq { ch, band, hz } => (false, ch, band, 2, freq_value(hz)?),
-        P::InputEqGain { ch, band, db } => (false, ch, band, 3, fixed_value(db, L::EQ_GAIN_DB)?),
-        P::InputEqBw { ch, band, octaves } => {
-            (false, ch, band, 4, fixed_value(octaves, L::EQ_BW_OCT)?)
-        }
-        P::OutputEqMode { ch, band, mode } => (true, ch, band, 0, Value::U8(mode)),
-        P::OutputEqBypass { ch, band, on } => (true, ch, band, 1, Value::U8(u8::from(on))),
-        P::OutputEqFreq { ch, band, hz } => (true, ch, band, 2, freq_value(hz)?),
-        P::OutputEqGain { ch, band, db } => (true, ch, band, 3, fixed_value(db, L::EQ_GAIN_DB)?),
-        P::OutputEqBw { ch, band, octaves } => {
-            (true, ch, band, 4, fixed_value(octaves, L::EQ_BW_OCT)?)
-        }
-        _ => return Ok(Vec::new()),
+    let Some((output, ch, band, eq)) = eq_parts(param) else {
+        return Ok(Vec::new());
+    };
+    let (field, value) = match eq {
+        EqField::Mode(mode) => (0, Value::U8(mode)),
+        EqField::Bypass(on) => (1, Value::U8(u8::from(on))),
+        EqField::Freq(hz) => (2, freq_value(hz)?),
+        EqField::Gain(db) => (3, fixed_value(db, L::EQ_GAIN_DB)?),
+        EqField::Bw(octaves) => (4, fixed_value(octaves, L::EQ_BW_OCT)?),
     };
     if output && ch == OUTPUT_EQ_UNUSED_SLOT {
         return Ok(Vec::new());
@@ -663,7 +600,7 @@ fn encode_eq_param(param: &Param) -> Result<Vec<Frame>, ProtocolError> {
     // Only the filter types CueMix 5 offers per band (see
     // `state::eq_mode_allowed`). Any other mode byte (OSC, imported preset) is
     // never written.
-    if let P::InputEqMode { mode, .. } | P::OutputEqMode { mode, .. } = *param {
+    if let EqField::Mode(mode) = eq {
         if !eq_band_mode_allowed(output, band, mode) {
             return Ok(Vec::new());
         }
