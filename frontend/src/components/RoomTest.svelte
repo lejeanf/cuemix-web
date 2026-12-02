@@ -173,15 +173,13 @@
       const signal = cap.take();
       const rate = cap.sampleRate;
 
-      ensureStop();
-      closeMic();
+      cleanup();
       phase = 'analysing';
       result = analyzeRoom(signal, background, rate);
       phase = 'restoring';
       await waitIdle();
       phase = 'result';
     } catch (e) {
-      cleanup();
       const msg = e instanceof Abort ? e.message : S.room.noMic;
       if (msg === S.room.cancelled) {
         note = msg;

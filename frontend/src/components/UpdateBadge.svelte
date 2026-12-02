@@ -4,7 +4,7 @@
   import { updates } from '../lib/updates.svelte';
   import { admin } from '../lib/admin.svelte';
   import { S } from '../lib/strings';
-  import { classicLatest, failedResult } from '../lib/update';
+  import { classicLatest, failedResult, localDateTime } from '../lib/update';
 
   // GET /api/update (see src/web/update.rs), shared with the Version panel. Nothing shows
   // unless the update units are installed on the server and a newer release exists.
@@ -29,10 +29,6 @@
   const available = $derived(!!latest && latest !== store.version);
   const failed = $derived(failedResult(info));
   const inProgress = $derived(updates.inProgress);
-  const when = (s: string) => {
-    const d = new Date(s);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleString();
-  };
 
   async function install() {
     message = '';
@@ -58,12 +54,12 @@
           <p>
             <strong>{S.update.latest}:</strong> v{latest}
             {#if info.status?.release_url}(<a href={info.status.release_url} target="_blank" rel="noopener noreferrer">{S.update.releaseNotes}</a>){/if}
-            {#if info.status?.checked_at && when(info.status.checked_at)}<br /><small>{S.update.checked(when(info.status.checked_at))}</small>{/if}
+            {#if info.status?.checked_at && localDateTime(info.status.checked_at)}<br /><small>{S.update.checked(localDateTime(info.status.checked_at))}</small>{/if}
           </p>
         {/if}
         {#if inProgress}<p class="dim" role="status">{S.update.installingVersion(updates.installingVersion)}</p>{/if}
         {#if failed && !inProgress}
-          <p class="err">{S.update.lastResult(failed.outcome, failed.code, failed.version ?? null, when(failed.at))}</p>
+          <p class="err">{S.update.lastResult(failed.outcome, failed.code, failed.version ?? null, localDateTime(failed.at))}</p>
         {/if}
         {#if available}
           <p class="dim">{S.update.restartNote}</p>
