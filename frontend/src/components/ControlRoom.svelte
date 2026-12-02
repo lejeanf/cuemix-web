@@ -4,6 +4,7 @@
   import { TRIM_MIN_DB } from '../lib/protocol';
   import { formatDb, trimDbToPos, trimPosToDb } from '../lib/fader';
   import UpdateBadge from './UpdateBadge.svelte';
+  import CheckUpdatesButton from './CheckUpdatesButton.svelte';
   import { powerView, type PowerView } from '../lib/power';
 
   const cr = $derived(store.state?.control_room);
@@ -52,7 +53,7 @@
   {/if}
   <span class="ver">
     <UpdateBadge />
-    {#if store.version}<span title="Running version">v{store.version}</span>{/if}
+    {#if store.version}<span class="vtag"><span title="Running version">v{store.version}</span><CheckUpdatesButton /></span>{/if}
     {#if store.device}<span title="Connected MOTU: model {store.device.model}, firmware {store.device.firmware}">{store.device.model} {store.device.firmware}</span>{/if}
   </span>
 </footer>
@@ -166,6 +167,11 @@
     align-items: center;
     color: var(--text-dim);
     white-space: nowrap;
+  }
+  .vtag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
   }
   output {
     min-width: 54px;

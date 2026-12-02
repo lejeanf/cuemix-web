@@ -115,8 +115,8 @@ async fn expect_silence(ws: &mut Ws) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn drain_initial(ws: &mut Ws) -> Result<(), Box<dyn std::error::Error>> {
-    // Snapshot, labels, presets, measure, power, speaker plug, OSC settings.
-    for _ in 0..7 {
+    // Snapshot, labels, presets, power, speaker plug, OSC settings.
+    for _ in 0..6 {
         next_json(ws).await?;
     }
     Ok(())
@@ -203,9 +203,6 @@ async fn ws_connect_receives_snapshot_labels_presets_in_order(
     assert_eq!(next_json(&mut ws).await?["event"], "snapshot");
     assert_eq!(next_json(&mut ws).await?["event"], "labels");
     assert_eq!(next_json(&mut ws).await?["event"], "presets");
-    let m = next_json(&mut ws).await?;
-    assert_eq!(m["event"], "measure");
-    assert_eq!(m["state"], "unavailable", "no MPD configured here");
     let p = next_json(&mut ws).await?;
     assert_eq!(p["event"], "power");
     assert_eq!(p["main"]["fading"], Value::Null);
@@ -224,41 +221,6 @@ async fn ws_connect_receives_snapshot_labels_presets_in_order(
     assert_eq!(osc["settings"]["targets"], serde_json::json!([]));
     assert_eq!(osc["listening"], false, "no OSC bridge in this harness");
     assert_eq!(osc["error"], Value::Null);
-    Ok(())
-}
-
-#[tokio::test]
-async fn noise_wav_streams_with_a_correct_header() -> Result<(), Box<dyn std::error::Error>> {
-    let h = harness("noise").await?;
-    let mut s = TcpStream::connect(h.addr).await?;
-    s.write_all(
-        b"GET /api/measure/noise.wav HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-    )
-    .await?;
-    // Read only the start: the body is streamed, no need to take all 17 MB.
-    let mut raw = vec![0u8; 4096];
-    let mut got = 0;
-    while got < 1500 {
-        let n = tokio::time::timeout(T, s.read(&mut raw[got..])).await??;
-        if n == 0 {
-            break;
-        }
-        got += n;
-    }
-    let raw = &raw[..got];
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("no header end")?;
-    let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
-    assert!(head.starts_with("http/1.1 200"), "{head}");
-    assert!(head.contains("content-type: audio/wav"), "{head}");
-    assert!(head.contains("content-length: 17280044"), "{head}");
-    let body = &raw[split + 4..];
-    assert_eq!(&body[0..4], b"RIFF");
-    assert_eq!(&body[8..12], b"WAVE");
-    assert_eq!(&body[36..40], b"data");
-    assert!(body.len() > 44, "samples follow the header");
     Ok(())
 }
 
@@ -298,6 +260,19 @@ async fn invalid_json_errors_only_to_sender() -> Result<(), Box<dyn std::error::
     // Binary frames are ignored.
     a.send(Message::binary(vec![1u8, 2, 3])).await?;
     expect_silence(&mut a).await?;
+    // The removed room-test commands are unknown now.
+    for cmd in [r#"{"cmd":"measure_start"}"#, r#"{"cmd":"measure_stop"}"#] {
+        a.send(Message::text(cmd)).await?;
+        let ev = next_json(&mut a).await?;
+        assert_eq!(ev["event"], "error", "{cmd}");
+        assert!(
+            ev["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("invalid command")),
+            "{ev}"
+        );
+    }
+    expect_silence(&mut b).await?;
     Ok(())
 }
 
@@ -503,8 +478,6 @@ async fn api_command_refuses_everything_else_and_reports_failures(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let h = harness("api-refuse").await?;
     for body in [
-        r#"{"cmd":"measure_start"}"#,
-        r#"{"cmd":"measure_stop"}"#,
         r#"{"cmd":"set","param":"dim","on":true}"#,
         r#"{"cmd":"set","param":"phantom","ch":0,"on":true}"#,
         r#"{"cmd":"save_preset","name":"x"}"#,
@@ -529,6 +502,9 @@ async fn api_command_refuses_everything_else_and_reports_failures(
         "",
         "{nope",
         r#"{"cmd":"nope"}"#,
+        // The room test was removed: its commands are unknown now.
+        r#"{"cmd":"measure_start"}"#,
+        r#"{"cmd":"measure_stop"}"#,
         r#"{"cmd":"power","channel":"x","on":true}"#,
     ] {
         let (status, v) = post(&h, body, &[]).await?;
@@ -729,7 +705,7 @@ async fn ws_speaker_plug_password_is_never_echoed() -> Result<(), Box<dyn std::e
         }
     }
     let mut c = connect(&h).await?;
-    for _ in 0..7 {
+    for _ in 0..6 {
         let ev = next_json(&mut c).await?;
         assert!(!ev.to_string().contains(PW), "password echoed: {ev}");
         if ev["event"] == "speaker_plug" {
@@ -812,6 +788,7 @@ async fn requests_for_an_unknown_host_name_are_refused_everywhere(
         ("GET", "/api/v1/summary", None),
         ("GET", "/api/update", None),
         ("POST", "/api/update", Some(r#"{"version":"v9.9.9"}"#)),
+        ("POST", "/api/update/check", Some("")),
         ("GET", "/ws", None),
     ] {
         let mut headers = evil.to_vec();
@@ -912,6 +889,7 @@ async fn update_endpoints_refuse_cross_site_origins() -> Result<(), Box<dyn std:
     for (method, path, body) in [
         ("GET", "/api/update", None),
         ("POST", "/api/update", Some("")),
+        ("POST", "/api/update/check", Some("")),
         (
             "PUT",
             "/api/update/prefs",
@@ -1001,6 +979,7 @@ async fn admin_token_pairing_and_enforcement() -> Result<(), Box<dyn std::error:
     // Not paired: admin-only HTTP routes answer 401.
     for (method, path, body) in [
         ("POST", "/api/update", Some("")),
+        ("POST", "/api/update/check", Some("")),
         (
             "PUT",
             "/api/update/prefs",

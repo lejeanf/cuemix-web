@@ -1,0 +1,16 @@
+[Unit]
+Description=cuemix-web: watch for a release check requested from the web UI
+
+[Path]
+# A request that cannot be removed (for example a directory planted at the path) must not
+# make this unit spin: after a few starts in a minute systemd stops triggering.
+TriggerLimitIntervalSec=1min
+TriggerLimitBurst=5
+# Created (empty) by the unprivileged web service when the user presses "Check for updates";
+# the web service refuses a new one within 30 s of the last. Its content is never read: the
+# check service removes it and runs the usual read-only release check.
+PathExists=/var/lib/cuemix-web/update-check-request
+Unit=cuemix-update-check.service
+
+[Install]
+WantedBy=multi-user.target

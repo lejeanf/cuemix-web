@@ -12,11 +12,95 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Added
+- "Check for updates" button (circular arrow) next to the version at the bottom right: asks the
+  server for a release check now instead of waiting for the hourly timer. It spins while the
+  check runs, shows a check mark when the version is current, and opens the Version tab when a
+  newer release exists; it never installs. New route `POST /api/update/check` (same Origin,
+  header and admin-token rules as the other update writes; one check per 30 s, a click inside
+  that reuses the last answer). It writes an empty `update-check-request` that the new root unit
+  `cuemix-update-check-request.path` turns into a run of `cuemix-update-check.service`. Existing
+  installs get the unit with `deploy/proxmox-setup.sh --update` (or
+  `deploy/linux-setup.sh --refresh-updater`); until then the button stays hidden.
+
 ### Changed
+- Releases take one PR and one approval (`docs/RELEASING.md`):
+  - `scripts/bump-version.sh X.Y.Z` prepares the version bump and the CHANGELOG section.
+  - Merging that PR into `main` tags `vX.Y.Z` and starts the release workflow
+    (`release-tag.yml`).
+  - The maintainer's approval of the `release` environment still gates signing.
+- CI checks on every PR that the version agrees in `Cargo.toml`, `Cargo.lock`,
+  `frontend/package.json` and `frontend/package-lock.json`, with a dated CHANGELOG section.
+  The release workflow refuses a tag that already has a release. Release assets and
+  signatures are unchanged.
+- Internal: unused 8.24 range constants removed, test-only helpers marked `#[cfg(test)]`, one
+  `wait_until` for the engine and the OSC bridge, and the copied test helpers (scratch
+  directories, OSC sockets, raw HTTP requests, fake plug servers) shared. No behaviour change
+  (`docs/SIMPLIFICATION-REVIEW.md`, PR 1).
+- Internal: one JSON load/save helper for `osc.json`, `speaker-plug.json` (still `0600`),
+  `power.json` and `labels.json`; shorter engine request and preset-list code; one guard for
+  both update writes (same checks, same order); the forwarded-header parsing and the
+  body control-character check shared. Hardware constants in the MOTU property map now come
+  from `state.rs`, so they cannot drift. No behaviour change
+  (`docs/SIMPLIFICATION-REVIEW.md`, PR 2).
+- Internal: the EQ band fields are mapped once (`state::EqField`) and reused by the MOTU
+  property encoder/decoder and the OSC parser; the state diff (`params_between`, used for
+  preset recall and the full OSC dump) is written with a small collector, same params in the
+  same order. No behaviour change (`docs/SIMPLIFICATION-REVIEW.md`, PR 3).
+- Web UI, internal: unused strings and helpers removed, the Simple view's Monitor and Phones
+  cards and the Output tab's two volume knobs each drawn once, the volume-knob curve and
+  date formatting shared, and one wheel/arrow-key step routine in `Knob`. Same look and
+  behaviour; the bundle is about 2 KB smaller (`docs/SIMPLIFICATION-REVIEW.md`, PR 4).
+- Deploy scripts: `linux-setup.sh` and `proxmox-setup.sh` share their logging, dry-run,
+  cleanup and install helpers through `deploy/lib/common.sh` (both already run from a
+  repository checkout; `cuemix-update.sh` stays a single file). Stale texts fixed: the
+  Linux setup step is now "Update command (cuemix-update)", and the updater's dry-run plan
+  mentions the signature check. Same installs (`docs/SIMPLIFICATION-REVIEW.md`, PR 5).
+- CI: the stable and MSRV Rust jobs are one matrix job (same check names). Release: the
+  published `min-version` is the copy the `sign` job signed, and the Docker image takes its
+  binaries from the release tarballs (same bytes).
+- Docs: the OSC address table lives only in the README (it gains `/mix/main/power` and
+  `/controlroom/phones/power`); ARCHITECTURE links to it. Stale statements fixed:
+  password-protected plugs are supported since 0.9.0, an optional admin token exists, and
+  releases are minisign-signed. The audit is in `docs/SIMPLIFICATION-REVIEW.md`.
 - Dependencies: `tokio-tungstenite` back to 0.29, the version axum 0.8 already uses, so
   tungstenite is built once: 124 → 111 runtime crates (a second `rand`/`sha1`/`digest`
   stack is gone). The MOTU WebSocket client is unchanged (0.30 only added a server-side
-  check). Dependabot keeps it in step with axum (`docs/ARCHITECTURE.md` D35).
+  check). Dependabot keeps it in step with axum (`docs/ARCHITECTURE.md` D36).
+
+### Removed
+- `POST /api/update/install`, an alias of `POST /api/update` (listed in ARCHITECTURE) that no
+  client used (the web UI, the deploy scripts and the tests all call `POST /api/update`).
+  A script that still calls the alias gets an error and installs nothing; use
+  `POST /api/update` (same body, same `x-cuemix-update` header).
+
+### Security
+- The speaker plug's Digest client nonce now comes from the operating system's random source
+  (`getrandom`, already used for the admin token) instead of hashed clock and hash-seed
+  entropy.
+- Proxmox setup: the in-container install builds from `main` (unsigned) only when the
+  repository has no release yet (GitHub answers 404). Before, any failed release lookup,
+  such as a GitHub API rate limit or a network error, silently fell back to that source
+  build; now it stops with an explanation, so retrying later installs the signed release.
+
+### Removed
+- Room test (room measurement with the phone microphone and MPD test noise, added in 0.5.0). It
+  was never finished. Gone: the **Room test** button (Simple view) and **Measure room…** (Output
+  tab), the `[measure]` section of `config.toml`, `GET /api/measure/noise.wav`, the WebSocket
+  commands `measure_start` / `measure_stop` and the `measure` event (no longer sent on connect,
+  so the initial events are `snapshot`, `labels`, `presets`, `power`, `speaker_plug`,
+  `osc_settings`). The web UI no longer asks for the microphone. Decision D28 is marked
+  withdrawn in `docs/ARCHITECTURE.md`.
+
+### Compatibility
+- A client that still sends `{"cmd":"measure_start"}` or `{"cmd":"measure_stop"}` gets an
+  `error` event (`invalid command: unknown variant …`) on the WebSocket, and a 400
+  `invalid command` from `POST /api/v1/command`. A client that waited for the `measure` event
+  must stop counting on it.
+- A `[measure]` section left in `config.toml` is ignored with the usual "unknown configuration
+  key ignored" warning; remove it at your convenience. A leftover `measure-restore.json` next to
+  `labels.json` is no longer read and can be deleted.
+- No preset change.
 
 ## [0.9.0] - 2026-11-28
 

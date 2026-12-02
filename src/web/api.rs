@@ -35,8 +35,7 @@ fn failure(status: StatusCode, message: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// The only commands quick access needs. In particular the room test can never start from
-/// here: a test is tied to the WebSocket client that started it.
+/// The only commands quick access needs.
 pub(super) fn allowed(command: &Command) -> bool {
     matches!(
         command,
@@ -200,8 +199,6 @@ mod tests {
         }));
         assert!(allowed(&Command::LoadPreset { name: "x".into() }));
         for refused in [
-            Command::MeasureStart,
-            Command::MeasureStop,
             Command::ListPresets,
             Command::SavePreset { name: "x".into() },
             Command::ImportPreset {
