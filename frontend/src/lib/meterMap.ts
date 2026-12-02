@@ -57,7 +57,6 @@ export function outputSourcePoint(
 
 export const MIXER_INPUTS = 32;
 export const OUTPUTS = MK5_OUTPUT.length;
-export const PREAMPS = MK5_ANALOG_IN.length;
 
 /** Slots in the meter bank: mixer inputs, then outputs, then preamp inputs (before DSP). */
 export const METER_SLOT = {

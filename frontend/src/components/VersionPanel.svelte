@@ -3,7 +3,7 @@
   import { store } from '../lib/store.svelte';
   import { updates } from '../lib/updates.svelte';
   import { S } from '../lib/strings';
-  import { canPin, classicLatest, failedResult, latestTag, relation, visibleReleases } from '../lib/update';
+  import { canPin, classicLatest, failedResult, latestTag, localDateTime, relation, visibleReleases } from '../lib/update';
 
   // Version panel (contract 0.7.0 B): choose a release to install. Same endpoints and
   // progress as the update badge (the shared `updates` store).
@@ -39,14 +39,6 @@
   async function togglePre(on: boolean) {
     message = (await updates.setShowPrerelease(on)) ?? '';
   }
-  const date = (s: string | null | undefined) => {
-    const d = s ? new Date(s) : null;
-    return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString() : '';
-  };
-  const dateTime = (s: string | null | undefined) => {
-    const d = s ? new Date(s) : null;
-    return d && !Number.isNaN(d.getTime()) ? d.toLocaleString() : '';
-  };
   function close() {
     store.advancedOpen = false;
   }
@@ -56,7 +48,7 @@
   {#if !info}
     <p class="note" role="status">{!store.socketOpen ? S.dialog.noServer : updates.loadFailed ? S.update.requestFailed : S.update.loading}</p>
   {:else}
-    <p class="note"><strong>{S.version.installed}:</strong> v{info.installed}{#if dateTime(info.status?.checked_at)} · {S.version.checked(dateTime(info.status?.checked_at))}{/if}</p>
+    <p class="note"><strong>{S.version.installed}:</strong> v{info.installed}{#if localDateTime(info.status?.checked_at)} · {S.version.checked(localDateTime(info.status?.checked_at))}{/if}</p>
 
     {#if !info.enabled}
       <p class="note">{S.version.notEnabled}</p>
@@ -78,7 +70,7 @@
                 {#if r.prerelease}<span class="chip">{S.version.pre}</span>{/if}
                 {#if rel === 'installed'}<span class="chip on">{S.version.installed}</span>{/if}
                 {#if r.tag === latest}<span class="chip lat">{S.version.latest}</span>{/if}
-                {#if date(r.published_at)}<small class="note">{date(r.published_at)}</small>{/if}
+                {#if localDateTime(r.published_at, true)}<small class="note">{localDateTime(r.published_at, true)}</small>{/if}
               </div>
               {#if rel !== 'installed'}
                 <button type="button" disabled={inProgress || !store.ready} onclick={() => choose(r.tag, rel === 'older')}>{S.version.install}</button>
@@ -107,7 +99,7 @@
     {/if}
 
     {#if inProgress}<p class="note" role="status">{S.update.installingVersion(updates.installingVersion)} {S.update.restartNote}</p>{/if}
-    {#if failed && !inProgress}<p class="warn" role="alert">{S.update.lastResult(failed.outcome, failed.code, failed.version ?? null, dateTime(failed.at))}</p>{/if}
+    {#if failed && !inProgress}<p class="warn" role="alert">{S.update.lastResult(failed.outcome, failed.code, failed.version ?? null, localDateTime(failed.at))}</p>{/if}
     {#if message}<p class="note" role="status">{message}</p>{/if}
   {/if}
 
@@ -117,18 +109,6 @@
 </div>
 
 <style>
-  label.sw {
-    flex-direction: row;
-    align-items: center;
-    gap: 10px;
-    font-size: 14px;
-    color: var(--text);
-  }
-  label.sw input {
-    width: 20px;
-    height: 20px;
-    accent-color: var(--cyan);
-  }
   .rel {
     list-style: none;
     margin: 0;
