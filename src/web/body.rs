@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 /// A refused body: status code and a short reason.
 pub(super) type Refusal = (StatusCode, String);
 
-fn refuse(status: StatusCode, message: impl Into<String>) -> Refusal {
+pub(super) fn refuse(status: StatusCode, message: impl Into<String>) -> Refusal {
     (status, message.into())
 }
 
@@ -42,16 +42,19 @@ pub(super) fn json_text(body: &[u8], max: usize) -> Result<&str, Refusal> {
     }
     let text = std::str::from_utf8(body)
         .map_err(|_| refuse(StatusCode::BAD_REQUEST, "body must be valid UTF-8"))?;
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-    {
+    if has_forbidden_control(text) {
         return Err(refuse(
             StatusCode::BAD_REQUEST,
             "body must not contain control characters",
         ));
     }
     Ok(text)
+}
+
+/// A control character other than the JSON whitespace (`\t`, `\n`, `\r`).
+pub(super) fn has_forbidden_control(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
 }
 
 /// [`json_text`], then the typed parse. `hint` is what the error says was expected.

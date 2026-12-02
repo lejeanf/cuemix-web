@@ -1,6 +1,9 @@
 //! Live OSC settings (`set_osc_settings`): rebind, targets, fence and persistence, over real
 //! UDP on loopback.
 
+mod support;
+use support::osc::{bare, collect, msg, send, sock, tmp};
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
@@ -8,8 +11,7 @@ use cuemix_web::engine::{self, EngineConfig, EngineHandle, Envelope, Origin, Shu
 use cuemix_web::osc::bridge::OscBridge;
 use cuemix_web::osc::settings::{self, OscSettings};
 use cuemix_web::state::{Command, ServerEvent, Topology};
-use rosc::{OscMessage, OscPacket, OscType};
-use tokio::net::UdpSocket;
+use rosc::OscType;
 use tokio::sync::broadcast;
 
 struct Rig {
@@ -18,17 +20,6 @@ struct Rig {
     dir: std::path::PathBuf,
     _trigger: engine::ShutdownTrigger,
     _link: engine::DeviceLink,
-}
-
-fn tmp(tag: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "cuemix-oscset-{tag}-{}-{nanos}",
-        std::process::id()
-    ))
 }
 
 /// A UDP port that was free a moment ago on loopback.
@@ -44,7 +35,7 @@ fn lo(port: u16) -> SocketAddr {
 }
 
 async fn rig(tag: &str, targets: Vec<SocketAddr>) -> Rig {
-    let dir = tmp(tag);
+    let dir = tmp("oscset", tag);
     let listen = lo(free_port());
     let mut cfg = EngineConfig::for_dir(Topology::default(), &dir);
     cfg.osc = OscSettings {
@@ -123,37 +114,6 @@ async fn next(rx: &mut broadcast::Receiver<Envelope>) -> Envelope {
         .expect("recv")
 }
 
-async fn sock() -> UdpSocket {
-    UdpSocket::bind("127.0.0.1:0").await.unwrap()
-}
-
-async fn send(s: &UdpSocket, to: SocketAddr, addr: &str, arg: Option<OscType>) {
-    let m = OscMessage {
-        addr: addr.into(),
-        args: arg.into_iter().collect(),
-    };
-    let bytes = rosc::encoder::encode(&OscPacket::Message(m)).unwrap();
-    s.send_to(&bytes, to).await.unwrap();
-}
-
-fn flatten(p: OscPacket, out: &mut Vec<OscMessage>) {
-    match p {
-        OscPacket::Message(m) => out.push(m),
-        OscPacket::Bundle(b) => b.content.into_iter().for_each(|p| flatten(p, out)),
-    }
-}
-
-async fn collect(s: &UdpSocket, quiet: Duration) -> Vec<OscMessage> {
-    let mut out = Vec::new();
-    let mut buf = vec![0u8; 65536];
-    while let Ok(Ok(n)) = tokio::time::timeout(quiet, s.recv(&mut buf)).await {
-        if let Ok((_, p)) = rosc::decoder::decode_udp(&buf[..n]) {
-            flatten(p, &mut out);
-        }
-    }
-    out
-}
-
 const Q: Duration = Duration::from_millis(300);
 
 fn settings_of(listen: SocketAddr, targets: &[SocketAddr]) -> OscSettings {
@@ -183,14 +143,14 @@ async fn b_listen_change_rebinds_live_and_saves() {
     assert_eq!(s.listen, new.to_string());
     // The new port answers a sync with a dump; the old one is closed.
     let c = sock().await;
-    send(&c, new, "/sync", None).await;
+    send(&c, new, bare("/sync")).await;
     let got = collect(&c, Duration::from_millis(1500)).await;
     assert!(
         got.iter().any(|m| m.addr.starts_with("/mix/")),
         "dump from the new port"
     );
     let old = sock().await;
-    send(&old, r.listen, "/sync", None).await;
+    send(&old, r.listen, bare("/sync")).await;
     assert!(
         collect(&old, Q).await.is_empty(),
         "old port no longer served"
@@ -211,7 +171,7 @@ async fn c_failed_bind_keeps_the_old_socket_and_changes_nothing() {
     };
     assert!(msg.contains("cannot listen on"), "{msg}");
     let c = sock().await;
-    send(&c, r.listen, "/sync", None).await;
+    send(&c, r.listen, bare("/sync")).await;
     let got = collect(&c, Duration::from_millis(1500)).await;
     assert!(!got.is_empty(), "old socket still answers");
     assert_eq!(osc_state(&r.engine).await.0, settings_of(r.listen, &[]));
@@ -234,7 +194,7 @@ async fn d_targets_change_immediately_with_a_dump_to_the_new_ones() {
         dump.len()
     );
     let c = sock().await;
-    send(&c, r.listen, "/mix/1/ch/2/vol", Some(OscType::Float(0.25))).await;
+    send(&c, r.listen, msg("/mix/1/ch/2/vol", OscType::Float(0.25))).await;
     let live = collect(&new_t, Q).await;
     assert!(live.iter().any(|m| m.addr == "/mix/1/ch/2/vol"));
     assert!(
@@ -282,7 +242,7 @@ async fn e_fence_and_syntax_refuse_without_touching_anything() {
 async fn f_same_port_on_another_address_rebinds() {
     // Wildcard to loopback on the same port: refused by the system while the old socket is open.
     let port = free_port();
-    let dir = tmp("f");
+    let dir = tmp("oscset", "f");
     let wild = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     let mut cfg = EngineConfig::for_dir(Topology::default(), &dir);
     cfg.osc = settings_of(wild, &[]);
@@ -296,7 +256,7 @@ async fn f_same_port_on_another_address_rebinds() {
     };
     assert_eq!(s.listen, lo(port).to_string());
     let c = sock().await;
-    send(&c, lo(port), "/sync", None).await;
+    send(&c, lo(port), bare("/sync")).await;
     assert!(!collect(&c, Duration::from_millis(1500)).await.is_empty());
 }
 
@@ -354,7 +314,7 @@ async fn h_failures_are_reported_in_the_state_and_cleared_by_the_next_success() 
 
 #[tokio::test]
 async fn i_listening_is_false_once_the_bridge_task_has_stopped() {
-    let dir = tmp("i");
+    let dir = tmp("oscset", "i");
     let listen = lo(free_port());
     let mut cfg = EngineConfig::for_dir(Topology::default(), &dir);
     cfg.osc = settings_of(listen, &[]);
@@ -382,7 +342,7 @@ async fn i_listening_is_false_once_the_bridge_task_has_stopped() {
 async fn j_unresolved_targets_are_retried_and_get_a_dump_once_they_resolve() {
     let target = sock().await;
     let port = target.local_addr().unwrap().port();
-    let dir = tmp("j");
+    let dir = tmp("oscset", "j");
     let listen = lo(free_port());
     let mut cfg = EngineConfig::for_dir(Topology::default(), &dir);
     // As after a boot where the name did not resolve yet: saved settings kept, error shown,
