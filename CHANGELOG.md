@@ -63,6 +63,10 @@ need attention. Preset files carry `schema_version`; see
 - The speaker plug's Digest client nonce now comes from the operating system's random source
   (`getrandom`, already used for the admin token) instead of hashed clock and hash-seed
   entropy.
+- Proxmox setup: the in-container install builds from `main` (unsigned) only when the
+  repository has no release yet (GitHub answers 404). Before, any failed release lookup,
+  such as a GitHub API rate limit or a network error, silently fell back to that source
+  build; now it stops with an explanation, so retrying later installs the signed release.
 
 ## [0.9.0] - 2026-11-28
 

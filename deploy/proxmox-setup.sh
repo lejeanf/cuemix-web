@@ -655,10 +655,20 @@ build_from_source() {
   log "built and installed ${BIN} from main"
 }
 
+# Source build only when the repository has no release yet (HTTP 404). Any other failure
+# (rate limit, network, server error) stops here: never install unsigned code from main
+# because the lookup happened to fail.
 TAG=""
-if json="$(curl -fsSL -H 'Accept: application/vnd.github+json' "${REPO_API}/releases/latest" 2>/dev/null)"; then
-  TAG="$(printf '%s\n' "${json}" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
-fi
+status="$(curl -sSL -o "${WORK}/latest.json" -w '%{http_code}' -H 'Accept: application/vnd.github+json' \
+  "${REPO_API}/releases/latest" 2>/dev/null)" || status="000"
+case "${status}" in
+  200)
+    TAG="$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "${WORK}/latest.json" | head -n 1 || true)"
+    [[ -n "${TAG}" ]] || die "could not read the latest release tag from ${REPO_API}"
+    ;;
+  404) ;;
+  *) die "release lookup failed (HTTP ${status}: rate limit or network?); not building unsigned code from main. Try again later." ;;
+esac
 
 if [[ -n "${TAG}" ]]; then
   asset="cuemix-web-${TAG}-${ARCH_TARGET}.tar.gz"
@@ -676,7 +686,7 @@ if [[ -n "${TAG}" ]]; then
   install -m 0755 "${WORK}/cuemix-web" "${BIN}"
   log "installed ${BIN} (${TAG})"
 else
-  log "no published release found; falling back to a source build"
+  log "the repository has no release yet; falling back to a source build"
   build_from_source
 fi
 
