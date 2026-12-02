@@ -13,6 +13,30 @@ need attention. Preset files carry `schema_version`; see
 ## [Unreleased]
 
 ### Changed
+- Releases take one PR and one approval (`docs/RELEASING.md`):
+  - `scripts/bump-version.sh X.Y.Z` prepares the version bump and the CHANGELOG section.
+  - Merging that PR into `main` tags `vX.Y.Z` and starts the release workflow
+    (`release-tag.yml`).
+  - The maintainer's approval of the `release` environment still gates signing.
+- CI checks on every PR that the version agrees in `Cargo.toml`, `Cargo.lock`,
+  `frontend/package.json` and `frontend/package-lock.json`, with a dated CHANGELOG section.
+  The release workflow refuses a tag that already has a release. Release assets and
+  signatures are unchanged.
+- Internal: unused 8.24 range constants removed, test-only helpers marked `#[cfg(test)]`, one
+  `wait_until` for the engine and the OSC bridge, and the copied test helpers (scratch
+  directories, OSC sockets, raw HTTP requests, fake plug servers) shared. No behaviour change
+  (`docs/SIMPLIFICATION-REVIEW.md`, PR 1).
+- Internal: one JSON load/save helper for `osc.json`, `speaker-plug.json` (still `0600`),
+  `power.json` and `labels.json`; shorter engine request and preset-list code; one guard for
+  both update writes (same checks, same order); the forwarded-header parsing and the
+  body control-character check shared. Hardware constants in the MOTU property map now come
+  from `state.rs`, so they cannot drift. No behaviour change
+  (`docs/SIMPLIFICATION-REVIEW.md`, PR 2).
+
+### Security
+- The speaker plug's Digest client nonce now comes from the operating system's random source
+  (`getrandom`, already used for the admin token) instead of hashed clock and hash-seed
+  entropy.
 - Internal: the EQ band fields are mapped once (`state::EqField`) and reused by the MOTU
   property encoder/decoder and the OSC parser; the state diff (`params_between`, used for
   preset recall and the full OSC dump) is written with a small collector, same params in the
