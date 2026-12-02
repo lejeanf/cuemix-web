@@ -73,6 +73,13 @@ need attention. Preset files carry `schema_version`; see
   client used (the web UI, the deploy scripts and the tests all call `POST /api/update`).
   A script that still calls the alias gets an error and installs nothing; use
   `POST /api/update` (same body, same `x-cuemix-update` header).
+- Room test (room measurement with the phone microphone and MPD test noise, added in 0.5.0). It
+  was never finished. Gone: the **Room test** button (Simple view) and **Measure room…** (Output
+  tab), the `[measure]` section of `config.toml`, `GET /api/measure/noise.wav`, the WebSocket
+  commands `measure_start` / `measure_stop` and the `measure` event (no longer sent on connect,
+  so the initial events are `snapshot`, `labels`, `presets`, `power`, `speaker_plug`,
+  `osc_settings`). The web UI no longer asks for the microphone. Decision D28 is marked
+  withdrawn in `docs/ARCHITECTURE.md`.
 
 ### Security
 - The speaker plug's Digest client nonce now comes from the operating system's random source
@@ -82,15 +89,6 @@ need attention. Preset files carry `schema_version`; see
   repository has no release yet (GitHub answers 404). Before, any failed release lookup,
   such as a GitHub API rate limit or a network error, silently fell back to that source
   build; now it stops with an explanation, so retrying later installs the signed release.
-
-### Removed
-- Room test (room measurement with the phone microphone and MPD test noise, added in 0.5.0). It
-  was never finished. Gone: the **Room test** button (Simple view) and **Measure room…** (Output
-  tab), the `[measure]` section of `config.toml`, `GET /api/measure/noise.wav`, the WebSocket
-  commands `measure_start` / `measure_stop` and the `measure` event (no longer sent on connect,
-  so the initial events are `snapshot`, `labels`, `presets`, `power`, `speaker_plug`,
-  `osc_settings`). The web UI no longer asks for the microphone. Decision D28 is marked
-  withdrawn in `docs/ARCHITECTURE.md`.
 
 ### Compatibility
 - A client that still sends `{"cmd":"measure_start"}` or `{"cmd":"measure_stop"}` gets an
