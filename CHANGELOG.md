@@ -45,6 +45,13 @@ need attention. Preset files carry `schema_version`; see
   repository checkout; `cuemix-update.sh` stays a single file). Stale texts fixed: the
   Linux setup step is now "Update command (cuemix-update)", and the updater's dry-run plan
   mentions the signature check. Same installs (`docs/SIMPLIFICATION-REVIEW.md`, PR 5).
+- CI: the stable and MSRV Rust jobs are one matrix job (same check names). Release: the
+  published `min-version` is the copy the `sign` job signed, and the Docker image takes its
+  binaries from the release tarballs (same bytes).
+- Docs: the OSC address table lives only in the README (it gains `/mix/main/power` and
+  `/controlroom/phones/power`); ARCHITECTURE links to it. Stale statements fixed:
+  password-protected plugs are supported since 0.9.0, an optional admin token exists, and
+  releases are minisign-signed. The audit is in `docs/SIMPLIFICATION-REVIEW.md`.
 
 ### Security
 - The speaker plug's Digest client nonce now comes from the operating system's random source
