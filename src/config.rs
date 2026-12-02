@@ -264,6 +264,7 @@ impl Config {
         std::time::Duration::from_secs_f64(1.0 / f64::from(self.engine.throttle_hz.max(1)))
     }
 
+    #[cfg(test)]
     pub fn from_toml_str(text: &str) -> Result<Self> {
         Self::parse_with_warnings(text).map(|(cfg, _)| cfg)
     }

@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::motu::fader;
 use crate::power::{ChannelPower, PowerChannel};
-use crate::state::{ClockSource, Command, OpticalMode, Param, SampleRate, TRIM_MIN_DB};
+use crate::state::{ClockSource, Command, EqField, OpticalMode, Param, SampleRate, TRIM_MIN_DB};
 
 #[derive(Debug, Error, PartialEq)]
 pub enum OscError {
@@ -112,60 +112,15 @@ fn eq_param(
     addr: &str,
     args: &[OscType],
 ) -> Result<Param, OscError> {
-    use Param as P;
-    Ok(match (leaf, output) {
-        ("mode", false) => P::InputEqMode {
-            ch,
-            band,
-            mode: arg_u8(addr, args)?,
-        },
-        ("bypass", false) => P::InputEqBypass {
-            ch,
-            band,
-            on: arg_bool(addr, args)?,
-        },
-        ("freq", false) => P::InputEqFreq {
-            ch,
-            band,
-            hz: arg_f64(addr, args)?,
-        },
-        ("gain", false) => P::InputEqGain {
-            ch,
-            band,
-            db: arg_f64(addr, args)?,
-        },
-        ("bw", false) => P::InputEqBw {
-            ch,
-            band,
-            octaves: arg_f64(addr, args)?,
-        },
-        ("mode", true) => P::OutputEqMode {
-            ch,
-            band,
-            mode: arg_u8(addr, args)?,
-        },
-        ("bypass", true) => P::OutputEqBypass {
-            ch,
-            band,
-            on: arg_bool(addr, args)?,
-        },
-        ("freq", true) => P::OutputEqFreq {
-            ch,
-            band,
-            hz: arg_f64(addr, args)?,
-        },
-        ("gain", true) => P::OutputEqGain {
-            ch,
-            band,
-            db: arg_f64(addr, args)?,
-        },
-        ("bw", true) => P::OutputEqBw {
-            ch,
-            band,
-            octaves: arg_f64(addr, args)?,
-        },
+    let field = match leaf {
+        "mode" => EqField::Mode(arg_u8(addr, args)?),
+        "bypass" => EqField::Bypass(arg_bool(addr, args)?),
+        "freq" => EqField::Freq(arg_f64(addr, args)?),
+        "gain" => EqField::Gain(arg_f64(addr, args)?),
+        "bw" => EqField::Bw(arg_f64(addr, args)?),
         _ => return Err(OscError::UnknownAddress(addr.to_owned())),
-    })
+    };
+    Ok(field.param(output, ch, band))
 }
 
 /// Address of the explicit "send me the full state" request (no arguments).
@@ -419,8 +374,8 @@ pub fn power_feedback(main: &ChannelPower, phones: &ChannelPower) -> Vec<OscMess
 }
 
 /// Encode an effective [`Param`] as OSC feedback (1-based addresses).
-/// Every [`Param`] has an address today; `None` is kept for future ones.
-pub fn feedback(param: &Param) -> Option<OscMessage> {
+/// Every [`Param`] has an address.
+pub fn feedback(param: &Param) -> OscMessage {
     use Param as P;
     let n = |i: u16| u32::from(i) + 1;
     let nb = |i: u8| u32::from(i) + 1;
@@ -509,10 +464,10 @@ pub fn feedback(param: &Param) -> Option<OscMessage> {
             f(fader::trim_db_to_pos(db)),
         ),
     };
-    Some(OscMessage {
+    OscMessage {
         addr,
         args: vec![arg],
-    })
+    }
 }
 
 #[cfg(test)]
@@ -648,7 +603,7 @@ mod tests {
             Param::PhonesVol { db: 0.0 },
         ];
         for p in params {
-            assert_eq!(parse(&feedback(&p).unwrap()), Ok(Command::Set(p)));
+            assert_eq!(parse(&feedback(&p)), Ok(Command::Set(p)));
         }
     }
 
@@ -678,21 +633,18 @@ mod tests {
         assert!((-30.0..-25.0).contains(&db), "{db}");
         // Feedback: positions round-trip within f32 precision.
         for db in [-60.0, -24.0, -6.0, 0.0] {
-            let back = parse(&feedback(&Param::PhonesVol { db }).unwrap());
+            let back = parse(&feedback(&Param::PhonesVol { db }));
             let Ok(Command::Set(Param::PhonesVol { db: got })) = back else {
                 panic!()
             };
             assert!((got - db).abs() < 1e-3, "{db} -> {got}");
         }
         for gain in [0.1, 0.5, 2.0] {
-            let back = parse(
-                &feedback(&Param::MixVol {
-                    bus: 0,
-                    ch: 0,
-                    gain,
-                })
-                .unwrap(),
-            );
+            let back = parse(&feedback(&Param::MixVol {
+                bus: 0,
+                ch: 0,
+                gain,
+            }));
             let Ok(Command::Set(Param::MixVol { gain: got, .. })) = back else {
                 panic!()
             };
@@ -908,9 +860,7 @@ mod dsp_osc_tests {
     fn every_param_has_feedback_that_parses_back() {
         // All params of the default state, whole-number values: exact in f32.
         for p in MotuState::default().all_params() {
-            let Some(m) = feedback(&p) else {
-                panic!("no OSC address for {p:?}")
-            };
+            let m = feedback(&p);
             let Ok(Command::Set(back)) = parse(&m) else {
                 panic!("{} does not parse", m.addr)
             };

@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 
+use super::props::{P_INPUT_GAIN, P_INPUT_PAD};
 use super::protocol::{Frame, Value, HEADER_LEN};
 use crate::state::{DeviceInfo, Param, Topology, MIX_GAIN_MAX};
 
@@ -24,8 +25,6 @@ const P_OUTPUT_NAMES: u16 = 7;
 const P_MODEL: u16 = 21;
 const P_MIX_INPUT_STEREO: u16 = 1000;
 const P_MIX_BUS_STEREO: u16 = 1001;
-const P_INPUT_GAIN: u16 = 5001;
-const P_INPUT_PAD: u16 = 5003;
 pub(crate) const P_MIX_FADER: u16 = 1016;
 pub(crate) const P_MIX_PAN: u16 = 1017;
 pub(crate) const P_MIX_SOLO: u16 = 1018;
