@@ -7,7 +7,6 @@
 //! - `GET /api/health` returns `{"status":"ok","version":…,"api":1}`.
 //! - `GET /api/v1/summary` and `POST /api/v1/command`: the short HTTP API (`super::api`).
 //!   Same `Origin` rule as `/ws`.
-//! - `GET /api/measure/noise.wav` streams the room-test pink noise (`crate::measure`).
 //! - every other path serves the embedded `frontend/dist/` bundle, falling
 //!   back to `index.html` for client-side routes. Only embedded names are
 //!   ever served, so path traversal is impossible.
@@ -173,10 +172,6 @@ pub fn router(engine: EngineHandle, cfg: WebConfig) -> Router {
         .route(
             "/api/v1/command",
             post(super::api::command).layer(DefaultBodyLimit::max(super::api::MAX_BODY_BYTES)),
-        )
-        .route(
-            "/api/measure/noise.wav",
-            get(crate::measure::noise::handler),
         )
         .route(
             "/api/update",
@@ -760,8 +755,6 @@ async fn session(mut socket: WebSocket, engine: EngineHandle, me: Origin, admin:
             }
         }
     }
-    // A room test started from this connection ends with it.
-    let _ = engine.client_gone(me).await;
     let close = Message::Close(Some(CloseFrame {
         code: 1000,
         reason: "bye".into(),

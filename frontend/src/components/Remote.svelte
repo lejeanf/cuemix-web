@@ -222,10 +222,6 @@
       <span class="sw" aria-hidden="true"></span>{S.simple.keepAwake}
     </button>
   {/if}
-
-  {#if store.roomTestAvailable}
-    <button class="room" disabled={off} onclick={() => (store.roomOpen = true)}>{S.roomTest}</button>
-  {/if}
 </div>
 
 <style>
@@ -490,18 +486,6 @@
   .awake[aria-checked='true'] .sw::after {
     transform: translateX(16px);
     background: var(--on-accent);
-  }
-  .room {
-    align-self: center;
-    min-height: 40px;
-    padding: 0 16px;
-    font-size: 14px;
-    background: var(--bg-alt);
-    color: var(--text-dim);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    cursor: pointer;
-    touch-action: manipulation;
   }
   button:disabled {
     opacity: 0.45;
