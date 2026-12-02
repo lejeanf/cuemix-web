@@ -17,7 +17,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::engine::{EngineHandle, Envelope, Origin, Shutdown};
+use crate::engine::{wait_until, EngineHandle, Envelope, Origin, Shutdown};
 use crate::osc::address;
 use crate::power::ChannelPower;
 use crate::state::{Param, ServerEvent};
@@ -441,7 +441,7 @@ impl OscBridge {
         };
         match env.event {
             ServerEvent::Changed { params } => {
-                let msgs: Vec<OscMessage> = params.iter().filter_map(address::feedback).collect();
+                let msgs: Vec<OscMessage> = params.iter().map(address::feedback).collect();
                 let datagrams = encode_chunks(&msgs);
                 for to in self.recipients(peers, origin_peer) {
                     self.send_all(&datagrams, to).await;
@@ -536,18 +536,11 @@ fn power_of(event: &ServerEvent) -> Option<(ChannelPower, ChannelPower)> {
 
 /// A full dump: every addressable param, then the Monitor / Phones on/off state.
 fn dump_datagrams(params: &[Param], power: Option<&(ChannelPower, ChannelPower)>) -> Vec<Vec<u8>> {
-    let mut msgs: Vec<OscMessage> = params.iter().filter_map(address::feedback).collect();
+    let mut msgs: Vec<OscMessage> = params.iter().map(address::feedback).collect();
     if let Some((main, phones)) = power {
         msgs.extend(address::power_feedback(main, phones));
     }
     encode_chunks(&msgs)
-}
-
-async fn wait_until(deadline: Option<Instant>) {
-    match deadline {
-        Some(d) => tokio::time::sleep_until(d).await,
-        None => std::future::pending().await,
-    }
 }
 
 /// Cheap iterative pre-scan of raw bytes: `false` when bundles nest deeper than
@@ -691,12 +684,8 @@ mod tests {
             flatten(&p, &mut v);
             n += v.len();
         }
-        // DSP / reverb / clock params have no OSC address.
-        let osc_addressable = params
-            .iter()
-            .filter(|p| address::feedback(p).is_some())
-            .count();
-        assert_eq!(n, osc_addressable);
+        // Every param has an OSC address.
+        assert_eq!(n, params.len());
     }
 
     #[test]

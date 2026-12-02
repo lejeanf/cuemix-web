@@ -7,7 +7,6 @@
 //! - `GET /api/health` returns `{"status":"ok","version":…,"api":1}`.
 //! - `GET /api/v1/summary` and `POST /api/v1/command`: the short HTTP API (`super::api`).
 //!   Same `Origin` rule as `/ws`.
-//! - `GET /api/measure/noise.wav` streams the room-test pink noise (`crate::measure`).
 //! - every other path serves the embedded `frontend/dist/` bundle, falling
 //!   back to `index.html` for client-side routes. Only embedded names are
 //!   ever served, so path traversal is impossible.
@@ -180,18 +179,9 @@ pub fn router(engine: EngineHandle, cfg: WebConfig) -> Router {
             post(super::api::command).layer(DefaultBodyLimit::max(super::api::MAX_BODY_BYTES)),
         )
         .route(
-            "/api/measure/noise.wav",
-            get(crate::measure::noise::handler),
-        )
-        .route(
             "/api/update",
             get(super::update::status)
                 .post(super::update::install)
-                .layer(DefaultBodyLimit::max(super::update::MAX_BODY_BYTES)),
-        )
-        .route(
-            "/api/update/install",
-            post(super::update::install)
                 .layer(DefaultBodyLimit::max(super::update::MAX_BODY_BYTES)),
         )
         .route(
@@ -363,16 +353,23 @@ pub(super) fn host_allowed(host: &str, cfg: &WebConfig) -> bool {
     if !mdns.is_empty() && host == mdns {
         return true;
     }
-    cfg.allowed_hosts
-        .iter()
-        .filter_map(|h| host_part(h))
-        .chain(
-            cfg.allowed_origins
-                .iter()
-                .filter_map(|o| parse_origin(o))
-                .map(|(_, h, _)| h),
-        )
-        .any(|h| h == host)
+    extra_hosts(cfg).any(|h| h == host)
+}
+
+/// Host names listed in `allowed_hosts` and `allowed_origins`.
+fn extra_hosts(cfg: &WebConfig) -> impl Iterator<Item = String> + '_ {
+    cfg.allowed_hosts.iter().filter_map(|h| host_part(h)).chain(
+        cfg.allowed_origins
+            .iter()
+            .filter_map(|o| parse_origin(o))
+            .map(|(_, h, _)| h),
+    )
+}
+
+/// The rightmost entry of a comma-separated forwarded header (the one our proxy appended),
+/// trimmed.
+pub(super) fn last_value(v: &str) -> &str {
+    v.rsplit(',').next().unwrap_or(v).trim()
 }
 
 /// The authority the client asked for: the rightmost `X-Forwarded-Host` behind a trusted
@@ -384,11 +381,7 @@ fn requested_host<'a>(headers: &'a HeaderMap, uri: &'a Uri, cfg: &WebConfig) -> 
         .then(|| headers.get("x-forwarded-host"))
         .flatten();
     match forwarded.or_else(|| headers.get(header::HOST)) {
-        Some(v) => Some(
-            v.to_str()
-                .map(|h| h.rsplit(',').next().unwrap_or(h).trim())
-                .unwrap_or("\u{0}"),
-        ),
+        Some(v) => Some(v.to_str().map(last_value).unwrap_or("\u{0}")),
         None => uri.authority().map(|a| a.as_str()),
     }
 }
@@ -404,13 +397,7 @@ fn accepted_hosts(cfg: &WebConfig) -> String {
     if !mdns.is_empty() {
         names.push(mdns);
     }
-    names.extend(cfg.allowed_hosts.iter().filter_map(|h| host_part(h)));
-    names.extend(
-        cfg.allowed_origins
-            .iter()
-            .filter_map(|o| parse_origin(o))
-            .map(|(_, h, _)| h),
-    );
+    names.extend(extra_hosts(cfg));
     names.dedup();
     names.join(", ")
 }
@@ -523,8 +510,7 @@ fn client_ip(peer: SocketAddr, headers: &HeaderMap, trust: bool) -> IpAddr {
         if let Some(ip) = headers
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.rsplit(',').next())
-            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+            .and_then(|v| last_value(v).parse::<IpAddr>().ok())
         {
             return ip;
         }
@@ -584,14 +570,8 @@ pub(super) fn origin_allowed(headers: &HeaderMap, cfg: &WebConfig) -> bool {
         headers.get(header::HOST)
     }
     .and_then(|v| v.to_str().ok())
-    .map(|h| {
-        // Only the rightmost forwarded host (appended by our proxy) counts.
-        h.rsplit(',')
-            .next()
-            .unwrap_or(h)
-            .trim()
-            .to_ascii_lowercase()
-    });
+    // Only the rightmost forwarded host (appended by our proxy) counts.
+    .map(|h| last_value(h).to_ascii_lowercase());
     if let Some(h) = request_host {
         let default_port = matches!((scheme.as_str(), *port), ("http", 80) | ("https", 443));
         if h == format!("{host}:{port}") || (default_port && h == *host) {
@@ -643,10 +623,7 @@ fn parse_ws_command(text: &str) -> Result<Command, String> {
     if text.len() > MAX_MESSAGE_BYTES {
         return Err(format!("message is larger than {MAX_MESSAGE_BYTES} bytes"));
     }
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-    {
+    if super::body::has_forbidden_control(text) {
         return Err("invalid command: control characters are not allowed".into());
     }
     let command: Command =
@@ -769,8 +746,6 @@ async fn session(mut socket: WebSocket, engine: EngineHandle, me: Origin, admin:
             }
         }
     }
-    // A room test started from this connection ends with it.
-    let _ = engine.client_gone(me).await;
     let close = Message::Close(Some(CloseFrame {
         code: 1000,
         reason: "bye".into(),

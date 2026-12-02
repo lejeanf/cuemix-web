@@ -148,29 +148,24 @@
       for (const [n, f] of h) el.removeEventListener(n, f as EventListener);
     };
   });
+  /** One wheel notch or arrow key: `keyStep` units, else 2 % of the travel (0.2 % fine), at least `step`. */
+  function nudge(dir: 1 | -1, fine: boolean) {
+    if (keyStep) return onchange(Math.min(max, Math.max(min, value + dir * keyStep)), true);
+    let v = fromNorm(toNorm(value) + dir * (fine ? 0.002 : 0.02));
+    if (step > 0 && v === value) v = Math.min(max, Math.max(min, value + dir * step));
+    onchange(v, true);
+  }
   function onwheel(e: WheelEvent) {
     if (off) return;
     e.preventDefault();
-    if (keyStep) {
-      onchange(Math.min(max, Math.max(min, value + (e.deltaY < 0 ? keyStep : -keyStep))), true);
-      return;
-    }
-    const d = (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 0.002 : 0.02);
-    let v = fromNorm(toNorm(value) + d);
-    if (step > 0 && v === value) v = Math.min(max, Math.max(min, value + (d > 0 ? step : -step)));
-    onchange(v, true);
+    nudge(e.deltaY < 0 ? 1 : -1, e.shiftKey);
   }
   function key(e: KeyboardEvent) {
     if (off) return;
     const d = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -1 : 0;
-    if (d && keyStep) {
+    if (d) {
       e.preventDefault();
-      onchange(Math.min(max, Math.max(min, value + d * keyStep)), true);
-    } else if (d) {
-      e.preventDefault();
-      let v = fromNorm(toNorm(value) + d * (e.shiftKey ? 0.002 : 0.02));
-      if (step > 0 && v === value) v = Math.min(max, Math.max(min, value + d * step));
-      onchange(v, true);
+      nudge(d, e.shiftKey);
     } else if (e.key === 'Enter' && reset !== undefined) onchange(reset, true);
   }
 

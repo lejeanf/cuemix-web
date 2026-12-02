@@ -30,8 +30,6 @@ UDEV_RULE="/etc/udev/rules.d/99-motu-mk5.rules"
 HELPER_PATH="/usr/local/sbin/cuemix-motu-linklocal"
 NM_CONF="/etc/NetworkManager/conf.d/99-cuemix-motu.conf"
 UPDATER_PATH="/usr/local/sbin/cuemix-update"
-# Daily release check + install requested from the web UI (deploy/systemd).
-UPDATE_UNITS=(cuemix-update-check.service cuemix-update-check.timer cuemix-update-check-request.path cuemix-update-request.path cuemix-update-request.service)
 
 RELEASE_API="https://api.github.com/repos/lejeanf/cuemix-web/releases/latest"
 RELEASE_BASE="https://github.com/lejeanf/cuemix-web/releases/download"
@@ -51,41 +49,10 @@ TARGET=""
 TAG=""
 ASSET_NAME=""
 
-# ---------------------------------------------------------------------------
-# Logging (colors only on an interactive terminal, honours NO_COLOR)
-# ---------------------------------------------------------------------------
-if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-  C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'
-  C_BOLD=$'\033[1m'; C_RESET=$'\033[0m'
-else
-  C_RED=""; C_GREEN=""; C_YELLOW=""; C_BOLD=""; C_RESET=""
-fi
-
-log_info() { printf '%s[info]%s  %s\n' "${C_GREEN}" "${C_RESET}" "$*"; }
-log_warn() { printf '%s[warn]%s  %s\n' "${C_YELLOW}" "${C_RESET}" "$*" >&2; }
-log_err()  { printf '%s[error]%s %s\n' "${C_RED}" "${C_RESET}" "$*" >&2; }
-log_step() { printf '\n%s==> %s%s\n' "${C_BOLD}" "$*" "${C_RESET}"; }
-die()      { log_err "$*"; exit 1; }
-
-# run CMD... : execute, or only print the command under --dry-run.
-run() {
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    printf '%s[dry-run]%s %s\n' "${C_YELLOW}" "${C_RESET}" "$*"
-    return 0
-  fi
-  "$@"
-}
-
-cleanup() {
-  # Capture the exit status first and re-exit with it: bash otherwise lets
-  # the last trap command decide the script's exit status.
-  local rc=$?
-  if [[ -n "${WORKDIR}" && -d "${WORKDIR}" ]]; then
-    rm -rf -- "${WORKDIR}"
-  fi
-  exit "${rc}"
-}
-trap cleanup EXIT
+# Logging, run (dry-run aware), the WORKDIR cleanup trap, install_if_changed and
+# UPDATE_UNITS, shared with the other setup script.
+# shellcheck source-path=SCRIPTDIR source=lib/common.sh
+source "${SCRIPT_DIR}/lib/common.sh"
 
 usage() {
   cat <<'USAGE'
@@ -346,7 +313,7 @@ install_binary() {
 }
 
 install_updater() {
-  log_step "Update command (manual only)"
+  log_step "Update command (cuemix-update)"
   if [[ "${INSTALL_DIR}" != "/usr/local/bin" ]]; then
     log_warn "cuemix-update manages /usr/local/bin/cuemix-web; INSTALL_DIR=${INSTALL_DIR} will not be updated by it"
   fi
@@ -394,18 +361,6 @@ install_config() {
     "${gen}"
   run install -m 0640 -o root -g "${SERVICE_USER}" -- "${gen}" "${CONF_DIR}/config.toml"
   log_info "wrote ${CONF_DIR}/config.toml"
-}
-
-# install_if_changed SRC DST MODE : returns 0 when DST was (re)written.
-install_if_changed() {
-  local src="$1" dst="$2" mode="$3"
-  if [[ -f "${dst}" ]] && cmp -s -- "${src}" "${dst}"; then
-    log_info "unchanged: ${dst}"
-    return 1
-  fi
-  run install -m "${mode}" -- "${src}" "${dst}"
-  log_info "installed: ${dst}"
-  return 0
 }
 
 install_motu_link() {

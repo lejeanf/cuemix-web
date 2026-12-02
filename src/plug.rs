@@ -23,7 +23,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -608,7 +608,8 @@ async fn http_get_inner(url: &str, creds: Option<auth::Credentials<'_>>) -> Resu
         return Err("HTTP 401 (the plug needs a user name and password)".into());
     };
     let challenges = auth::parse_challenges(www_authenticate(&head).iter().map(String::as_str));
-    let header = auth::authorization(&challenges, &creds, &t.path, &auth::new_cnonce())
+    let cnonce = auth::new_cnonce().map_err(|e| format!("HTTP 401: {e}"))?;
+    let header = auth::authorization(&challenges, &creds, &t.path, &cnonce)
         .map_err(|e| format!("HTTP 401: {e}"))?;
     match request_once(&t, Some(&header)).await? {
         (401, _) => Err("HTTP 401 (wrong user name or password)".into()),
@@ -726,21 +727,12 @@ impl PlugTransport for HttpPlug {
 
 /// Saved settings (`speaker-plug.json`); `None` when the file does not exist.
 pub async fn load_settings(path: &Path) -> Result<Option<SpeakerPlugSettings>> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .with_context(|| format!("invalid {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-    }
+    crate::presets::read_json(path).await
 }
 
 pub async fn save_settings(path: &Path, settings: &SpeakerPlugSettings) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
     // It may hold the plug's password: readable by the service user only.
-    crate::presets::write_atomic_private(path, &serde_json::to_vec_pretty(settings)?).await
+    crate::presets::write_json(path, settings, true).await
 }
 
 #[cfg(test)]
@@ -931,18 +923,21 @@ mod tests {
         assert!(check_fence(&custom).await.is_err());
     }
 
-    /// One-shot HTTP server: answers every connection with `reply` (after `delay`) and sends the
-    /// received request text on the channel.
-    async fn serve(
-        reply: Vec<u8>,
+    /// HTTP server answering its n-th connection with `replies[n]` (the last one after that)
+    /// after `delay`, each connection in its own task, and sending each received request text on
+    /// the channel.
+    async fn serve_all(
+        replies: Vec<Vec<u8>>,
         delay: Duration,
     ) -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
+            let mut n = 0;
             while let Ok((mut s, _)) = listener.accept().await {
-                let (reply, tx) = (reply.clone(), tx.clone());
+                let (reply, tx) = (replies[n.min(replies.len() - 1)].clone(), tx.clone());
+                n += 1;
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
                     let mut got = 0;
@@ -960,6 +955,14 @@ mod tests {
             }
         });
         (addr, rx)
+    }
+
+    /// [`serve_all`] with one reply for every connection.
+    async fn serve(
+        reply: Vec<u8>,
+        delay: Duration,
+    ) -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        serve_all(vec![reply], delay).await
     }
 
     const T: Duration = Duration::from_secs(2);
@@ -1054,33 +1057,15 @@ mod tests {
         );
     }
 
-    /// HTTP server answering its n-th connection with `replies[n]` (the last one after that),
-    /// sending each received request on the channel.
+    /// [`serve_all`] without delay.
     async fn serve_seq(
         replies: Vec<&'static [u8]>,
     ) -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            let mut n = 0;
-            while let Ok((mut s, _)) = listener.accept().await {
-                let reply = replies[n.min(replies.len() - 1)];
-                n += 1;
-                let mut buf = vec![0u8; 4096];
-                let mut got = 0;
-                while !buf[..got].windows(4).any(|w| w == b"\r\n\r\n") {
-                    match s.read(&mut buf[got..]).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => got += n,
-                    }
-                }
-                let _ = tx.send(String::from_utf8_lossy(&buf[..got]).into_owned());
-                let _ = s.write_all(reply).await;
-                let _ = s.shutdown().await;
-            }
-        });
-        (addr, rx)
+        serve_all(
+            replies.into_iter().map(<[u8]>::to_vec).collect(),
+            Duration::ZERO,
+        )
+        .await
     }
 
     const SHELLY_401: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nWWW-Authenticate: Digest qop=\"auth\", realm=\"shellyplus1pm-a8032ab12345\", nonce=\"1700000001\", algorithm=SHA-256\r\nConnection: close\r\n\r\n";

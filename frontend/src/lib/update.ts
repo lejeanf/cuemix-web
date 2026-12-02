@@ -56,6 +56,13 @@ export function canPin(info: UpdateInfo | null): boolean {
   return !!info && info.enabled && info.version_pinning !== false && Array.isArray(info.releases);
 }
 
+/** Local date and time of an ISO timestamp; '' when missing or unreadable. */
+export function localDateTime(s: string | null | undefined, dateOnly = false): string {
+  const d = s ? new Date(s) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return dateOnly ? d.toLocaleDateString() : d.toLocaleString();
+}
+
 /** `api/...` relative to the page, so it works behind a proxy subpath. */
 export function apiUrl(path: string, loc: Pick<Location, 'pathname'> = location): string {
   const base = loc.pathname.endsWith('/') ? loc.pathname : loc.pathname.replace(/[^/]*$/, '');
