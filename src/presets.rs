@@ -281,6 +281,19 @@ async fn write_atomic_mode(path: &Path, bytes: &[u8], private: bool) -> Result<(
     written
 }
 
+/// Unique scratch directory for a unit test (`cuemix-{prefix}-{tag}-{pid}-{nanos}`).
+#[cfg(test)]
+pub(crate) fn test_dir(prefix: &str, tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "cuemix-{prefix}-{tag}-{}-{nanos}",
+        std::process::id()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,7 +301,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_rename_and_the_simple_view_list() {
-        let dir = tmp_dir("manage");
+        let dir = test_dir("test", "manage");
         let store = PresetStore::new(&dir);
         let st = MotuState::new(crate::state::Topology::default());
         store.save("Evening", &st).await.unwrap();
@@ -316,14 +329,6 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
-    fn tmp_dir(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        std::env::temp_dir().join(format!("cuemix-test-{tag}-{}-{nanos}", std::process::id()))
-    }
-
     #[test]
     fn names() {
         for ok in ["default", "Live Set 2", "a.b_c-d"] {
@@ -345,7 +350,7 @@ mod tests {
 
     #[tokio::test]
     async fn save_load_list() {
-        let dir = tmp_dir("presets");
+        let dir = test_dir("test", "presets");
         let store = PresetStore::new(&dir);
         assert_eq!(store.list().await.ok(), Some(vec![]));
         let mut state = MotuState::default();
@@ -362,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_write_leaves_no_temporary_file() {
-        let dir = tmp_dir("atomic");
+        let dir = test_dir("test", "atomic");
         // The target is a directory: the final rename fails.
         let target = dir.join("busy");
         tokio::fs::create_dir_all(&target).await.unwrap();
@@ -378,7 +383,7 @@ mod tests {
 
     #[tokio::test]
     async fn labels_round_trip() {
-        let dir = tmp_dir("labels");
+        let dir = test_dir("test", "labels");
         let path = dir.join("labels.json");
         assert_eq!(load_labels(&path).await.ok(), Some(Labels::default()));
         let mut labels = Labels::default();
