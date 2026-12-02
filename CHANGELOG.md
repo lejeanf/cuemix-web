@@ -40,6 +40,11 @@ need attention. Preset files carry `schema_version`; see
   cards and the Output tab's two volume knobs each drawn once, the volume-knob curve and
   date formatting shared, and one wheel/arrow-key step routine in `Knob`. Same look and
   behaviour; the bundle is about 2 KB smaller (`docs/SIMPLIFICATION-REVIEW.md`, PR 4).
+- Deploy scripts: `linux-setup.sh` and `proxmox-setup.sh` share their logging, dry-run,
+  cleanup and install helpers through `deploy/lib/common.sh` (both already run from a
+  repository checkout; `cuemix-update.sh` stays a single file). Stale texts fixed: the
+  Linux setup step is now "Update command (cuemix-update)", and the updater's dry-run plan
+  mentions the signature check. Same installs (`docs/SIMPLIFICATION-REVIEW.md`, PR 5).
 
 ### Security
 - The speaker plug's Digest client nonce now comes from the operating system's random source
