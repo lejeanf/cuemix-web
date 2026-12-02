@@ -110,6 +110,8 @@ pub(super) struct AppState {
     pub(super) cfg: WebConfig,
     /// Spacing of accepted install requests.
     pub(super) gate: std::sync::Arc<super::update::Cooldown>,
+    /// Spacing of accepted release-check requests.
+    pub(super) check_gate: std::sync::Arc<super::update::Cooldown>,
     /// Open WebSockets per client address.
     ws_slots: std::sync::Arc<WsSlots>,
 }
@@ -163,6 +165,9 @@ pub fn router(engine: EngineHandle, cfg: WebConfig) -> Router {
         gate: std::sync::Arc::new(super::update::Cooldown::new(
             super::update::INSTALL_COOLDOWN,
         )),
+        check_gate: std::sync::Arc::new(super::update::Cooldown::new(
+            super::update::CHECK_COOLDOWN,
+        )),
         ws_slots: std::sync::Arc::default(),
     };
     Router::new()
@@ -178,6 +183,10 @@ pub fn router(engine: EngineHandle, cfg: WebConfig) -> Router {
             get(super::update::status)
                 .post(super::update::install)
                 .layer(DefaultBodyLimit::max(super::update::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/api/update/check",
+            post(super::update::check).layer(DefaultBodyLimit::max(super::update::MAX_BODY_BYTES)),
         )
         .route(
             "/api/update/prefs",

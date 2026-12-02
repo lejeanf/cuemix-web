@@ -31,6 +31,10 @@ export interface UpdateInfo {
   version_pinning?: boolean;
   releases?: Release[];
   show_prerelease?: boolean;
+  /** The root side runs a release check on request (POST /api/update/check). */
+  check_now?: boolean;
+  /** A check request is waiting for the root side. */
+  check_pending?: boolean;
 }
 
 /** Version the classic one-click install would install, or null when nothing newer exists. */

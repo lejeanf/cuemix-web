@@ -148,7 +148,7 @@ uninstall() {
   log_step "Uninstall cuemix-web"
 
   run systemctl disable --now cuemix-web || log_warn "cuemix-web service was not active"
-  run systemctl disable --now cuemix-update-check.timer cuemix-update-request.path || true
+  run systemctl disable --now cuemix-update-check.timer cuemix-update-check-request.path cuemix-update-request.path || true
   local u
   for u in "${UPDATE_UNITS[@]}"; do run rm -f -- "/etc/systemd/system/${u}"; done
   run rm -f -- "${UNIT_PATH}"
@@ -443,7 +443,7 @@ install_unit() {
   install_update_units
 }
 
-# install_update_units : hourly check timer + web-requested install (path unit).
+# install_update_units : hourly check timer + web-requested check and install (path units).
 # Only for the default binary location, which is what cuemix-update manages.
 install_update_units() {
   if [[ "${INSTALL_DIR}" != "/usr/local/bin" ]]; then
@@ -456,7 +456,7 @@ install_update_units() {
     install_if_changed "${SCRIPT_DIR}/systemd/${u}" "/etc/systemd/system/${u}" 0644 || true
   done
   run systemctl daemon-reload
-  run systemctl enable --now cuemix-update-check.timer cuemix-update-request.path
+  run systemctl enable --now cuemix-update-check.timer cuemix-update-check-request.path cuemix-update-request.path
   # First check now, so the UI knows the update status right away.
   run systemctl start --no-block cuemix-update-check.service || log_warn "first update check could not start"
 }
