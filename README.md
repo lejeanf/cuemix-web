@@ -72,17 +72,8 @@ cargo build --release
 
 ### Make targets
 
-| Target | What it does |
-|---|---|
-| `make` / `make all` | Build the frontend, then the release backend |
-| `make frontend` | Build the Svelte UI into `frontend/dist/` |
-| `make backend` | Build the frontend, then `cargo build --release` |
-| `make test` | Build the frontend, then `cargo test --workspace` |
-| `make lint` | Build the frontend, then `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings` |
-| `make fmt` | `cargo fmt --all` |
-| `make check-secrets` | Run `gitleaks detect` against the repository |
-| `make clean` | Remove `target/`, `frontend/dist/` and `frontend/node_modules/` |
-| `make help` | List all targets with their descriptions |
+`make` builds the frontend, then the release backend; `make test` and `make lint` build the
+frontend first too. `make help` lists every target with its description (from the `Makefile`).
 
 ## Configuration
 
@@ -195,6 +186,7 @@ UDP `:8000`. **Indices are 1-based on the wire** (the server converts them to 0-
 | `/mix/{bus}/ch/{ch}/pan` | float `-1..1` | `mix_pan` (not mapped to hardware yet) |
 | `/mix/{bus}/ch/{ch}/mute` · `/solo` | int/float/bool | `mix_mute` · `mix_solo` |
 | `/mix/main/vol` | float `0..1` | `main_vol` → `db` (trim: `1.0` = 0 dB, `0` = −100 dB) |
+| `/mix/main/power` · `/controlroom/phones/power` | int/float/bool | Monitor / Phones on-off (server-side fade, level remembered; Main also switches the speaker plug when one is set). Feedback: int `0/1` = where the channel is going (1 as soon as a fade-in starts, 0 as soon as a fade-out starts) |
 | `/preamp/{ch}/gain` | float dB `0..74` | `preamp_gain` (`db`) |
 | `/preamp/{ch}/48v` · `/pad` · `/phase` | int | `phantom` · `pad` · `phase` |
 | `/eq/{ch}/band/{b}/mode` · `/bypass` | int | `input_eq_mode` (0 bell, 1 low shelf, 2 high shelf, 3 high-pass; band 1: 0/1/3, bands 2–3: 0, band 4: 0/2, others refused) · `input_eq_bypass` (1 = bypassed); `ch` 1–8, `b` 1–4 |
@@ -217,9 +209,9 @@ UDP `:8000`. **Indices are 1-based on the wire** (the server converts them to 0-
 Bridge behaviour:
 
 - Any peer that sends a valid message is registered (TTL 10 min, max 64 peers) and receives a **full state dump** on its first message.
-- Feedback (`changed`) goes to the configured feedback targets and registered peers, **except the sender** (no echo).
+- Feedback (`changed`) goes to the configured feedback targets and registered peers, **except the sender** (no echo). `power` feedback goes to every peer, sender included (the fade is the server's doing), only for the channels whose state changed, and is part of the full dump.
 - Bundles are split at 8 KiB.
-- Not sent over OSC: `presets`, `labels`, `meters`, `status`, `session`, `error`.
+- Not sent over OSC: `presets`, `labels`, `meters`, `meter_raw`, `status`, `session`, `speaker_plug`, `speaker_plug_result`, `osc_settings`, `notice`, `error`.
 
 ### OSC settings
 
@@ -278,7 +270,7 @@ On connection the server sends `snapshot`, `labels`, `presets` and `measure`. La
 
 ## Deployment
 
-Release assets (`v*.*.*` tags) are built by `.github/workflows/release.yml`: static musl tarballs `cuemix-web-<tag>-<target>.tar.gz` and `.deb` packages, each with a `.sha256`, for `x86_64`, `aarch64` and `armv7` musl targets. Run the setup scripts from a checkout of this repository, as root.
+Release assets (`v*.*.*` tags) are built by `.github/workflows/release.yml`: static musl tarballs `cuemix-web-<tag>-<target>.tar.gz` and `.deb` packages, each with a `.sha256` and a minisign signature (`.minisig`), for `x86_64`, `aarch64` and `armv7` musl targets. Run the setup scripts from a checkout of this repository, as root.
 
 - **Proxmox VE (LXC)**: `sudo deploy/proxmox-setup.sh`. Creates a Debian 12 container with a LAN address and an isolated MOTU bridge (no gateway, container side `169.254.254.1/16`), installs the latest release, and enables the `cuemix-web` service. Optional answers can go in `deploy/proxmox.env` (copy `deploy/proxmox.env.example`). Use `--dry-run` to preview. The bridge is defined in `/etc/network/interfaces.d/cuemix-motu.cfg`; if `/etc/network/interfaces` does not load it, the script offers to append `source /etc/network/interfaces.d/cuemix-motu.cfg` (keeping a backup) and stops if you decline. The MOTU USB link is attached to that bridge by a udev rule when it is plugged in, and again by the bridge's `post-up` hook after every host network reload (`ifreload -a` or "Apply Configuration" in the Proxmox GUI detaches bridge ports that are not declared in `/etc/network/interfaces`). A systemd timer (`cuemix-motu-bridge.timer`) also re-attaches it every 30 s if anything detaches it, and NetworkManager, if the host runs it, is told to leave the link unmanaged (it would otherwise run DHCP on it and its re-activations detach the link from the bridge).
   - *Troubleshooting: the UI says "Demo — no MOTU" while the MOTU is plugged in.* On the host, `bridge link show` should list the MOTU interface (`enx…`, MAC-based name) with `master vmbr2` (your MOTU bridge). If it is missing, re-attach it with `/usr/local/sbin/cuemix-motu-bridge --all` (or `/usr/local/sbin/cuemix-motu-bridge enx…`), then re-run `sudo deploy/proxmox-setup.sh --update` so the post-up hook is installed. The link is normally re-attached automatically within 30 s; see the re-attach events with `journalctl -u cuemix-motu-bridge`. Host-side changes (helper, udev rule, timer) only arrive with `sudo deploy/proxmox-setup.sh --update`: the in-app updater only updates the container.
@@ -323,7 +315,7 @@ sudo cuemix-update --rollback   # go back to the previous binary
 
 How an update stays safe:
 
-- The download is verified (sha256) and the new binary must report the expected version before anything is replaced.
+- The download is verified (minisign signature against the pinned release key, then sha256) and the new binary must report the expected version before anything is replaced.
 - The binary is swapped atomically; the previous one is kept as `/usr/local/bin/cuemix-web.prev`.
 - After the restart, `/api/health` must answer with the new version within 15 s — otherwise the previous binary is restored automatically and the last service logs are printed.
 - `config.toml`, presets and labels are never touched. Presets carry a format version: presets saved by older versions keep loading; a preset saved by a newer version is refused with a clear message (after a rollback) instead of being misread. Unknown keys in `config.toml` (e.g. written for a newer version) are logged as warnings, not fatal.
@@ -354,7 +346,7 @@ Every release file is signed with [minisign](https://jedisct1.github.io/minisign
 2. Commit `minisign.pub` as `deploy/minisign.pub` and put its second line in `MINISIGN_PUBKEY` in `deploy/cuemix-update.sh` (CI checks they are equal).
 3. In GitHub: **Settings → Environments → New environment** `release`, add yourself as **required reviewer**, limit deployments to tags `v*`, and add two environment secrets: `MINISIGN_SECRET_KEY` (the whole content of `cuemix-release.key`) and `MINISIGN_PASSWORD`.
 
-The release workflow then pauses at **Sign release files** until you approve it. Only that job can read the key: it runs no third-party build code and checks every signature against `deploy/minisign.pub` before anything is published. Changing the key later means shipping the new public key in `cuemix-update.sh` first (through `proxmox-setup.sh --update` / `linux-setup.sh`), since installed updaters only trust the key they were installed with.
+To release, merge a PR made with `scripts/bump-version.sh X.Y.Z`. The merge tags `vX.Y.Z` and starts the release workflow (see [`docs/RELEASING.md`](docs/RELEASING.md)). The release workflow then pauses at **Sign release files** until you approve it. Only that job can read the key: it runs no third-party build code and checks every signature against `deploy/minisign.pub` before anything is published. Changing the key later means shipping the new public key in `cuemix-update.sh` first (through `proxmox-setup.sh --update` / `linux-setup.sh`), since installed updaters only trust the key they were installed with.
 
 `minisign` is not packaged for Ubuntu 22.04; there, install it from the upstream release before running `deploy/linux-setup.sh`.
 

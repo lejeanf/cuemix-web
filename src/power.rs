@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
@@ -320,20 +320,12 @@ impl Remembered {
 
 /// Read the file; a missing file is "nothing remembered".
 pub async fn load_remembered(path: &Path) -> Result<Remembered> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => serde_json::from_str::<Remembered>(&text)
-            .map(Remembered::sanitized)
-            .with_context(|| format!("invalid {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Remembered::default()),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-    }
+    let r: Option<Remembered> = crate::presets::read_json(path).await?;
+    Ok(r.map(Remembered::sanitized).unwrap_or_default())
 }
 
 pub async fn save_remembered(path: &Path, r: &Remembered) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    crate::presets::write_atomic(path, &serde_json::to_vec_pretty(r)?).await
+    crate::presets::write_json(path, r, false).await
 }
 
 #[cfg(test)]
