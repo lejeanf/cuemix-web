@@ -12,6 +12,17 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Added
+- "Check for updates" button (circular arrow) next to the version at the bottom right: asks the
+  server for a release check now instead of waiting for the hourly timer. It spins while the
+  check runs, shows a check mark when the version is current, and opens the Version tab when a
+  newer release exists; it never installs. New route `POST /api/update/check` (same Origin,
+  header and admin-token rules as the other update writes; one check per 30 s, a click inside
+  that reuses the last answer). It writes an empty `update-check-request` that the new root unit
+  `cuemix-update-check-request.path` turns into a run of `cuemix-update-check.service`. Existing
+  installs get the unit with `deploy/proxmox-setup.sh --update` (or
+  `deploy/linux-setup.sh --refresh-updater`); until then the button stays hidden.
+
 ### Changed
 - Releases take one PR and one approval (`docs/RELEASING.md`):
   - `scripts/bump-version.sh X.Y.Z` prepares the version bump and the CHANGELOG section.

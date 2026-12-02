@@ -8,6 +8,12 @@
 //! command), downloads the release, checks its sha256, swaps the binary, restarts the service
 //! and rolls back if it is unhealthy.
 //!
+//! `POST /api/update/check` asks for a release check now: it creates the empty
+//! `update-check-request` file next to the install request, which the root
+//! `cuemix-update-check-request.path` unit turns into a run of the usual check service (needs
+//! `check` in the status file's `features`). At most one accepted request per [`CHECK_COOLDOWN`];
+//! a click inside it reuses the last answer, so the button cannot hammer GitHub.
+//!
 //! Choosing a version needs the new root side (`features` contains `pin` in the status file).
 //! Older installs keep their old updater until `deploy/proxmox-setup.sh --update` (or the Linux
 //! setup script) is run again; the answer then says `version_pinning: false` and a request
@@ -49,6 +55,13 @@ pub(super) const MIN_PIN_VERSION: &str = "0.7.2";
 pub(super) const INSTALL_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
 /// `features` entry of a status file written by a root updater that reads the request file.
 const FEATURE_PIN: &str = "pin";
+/// `features` entry of a status file written by a root side that runs a check on request.
+const FEATURE_CHECK: &str = "check";
+/// Least time between two accepted check requests (GitHub allows 60 unauthenticated API calls
+/// an hour; a check makes two).
+pub(super) const CHECK_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+/// Name of the check request, in the directory of `[update] request_file`.
+const CHECK_REQUEST_NAME: &str = "update-check-request";
 
 async fn read_json(path: &Path) -> Option<Value> {
     let text = tokio::fs::read_to_string(path).await.ok()?;
@@ -196,6 +209,8 @@ struct StatusView {
     latest_pre: Option<String>,
     /// The root updater reads the request file (`features` has `pin`).
     pinning: bool,
+    /// The root side runs a check when asked (`features` has `check`).
+    check_on_request: bool,
     /// Written by an updater that lists releases (older ones only know `latest`).
     lists_releases: bool,
     /// Oldest installable version (without `v`): [`MIN_PIN_VERSION`], or the status file's
@@ -220,6 +235,13 @@ fn floor(status: &Value) -> String {
         }
         _ => MIN_PIN_VERSION.to_owned(),
     }
+}
+
+fn has_feature(status: &Value, name: &str) -> bool {
+    status
+        .get("features")
+        .and_then(Value::as_array)
+        .is_some_and(|f| f.iter().any(|x| x.as_str() == Some(name)))
 }
 
 fn view(status: &Value) -> StatusView {
@@ -254,10 +276,8 @@ fn view(status: &Value) -> StatusView {
         .unwrap_or_default();
     StatusView {
         lists_releases: status.get("releases").is_some() || status.get("latest_stable").is_some(),
-        pinning: status
-            .get("features")
-            .and_then(Value::as_array)
-            .is_some_and(|f| f.iter().any(|x| x.as_str() == Some(FEATURE_PIN))),
+        pinning: has_feature(status, FEATURE_PIN),
+        check_on_request: has_feature(status, FEATURE_CHECK),
         latest_stable: tag_field(status, "latest_stable"),
         latest_pre: tag_field(status, "latest_pre"),
         releases,
@@ -357,6 +377,9 @@ pub(super) async fn status_json(cfg: &WebConfig) -> Value {
         "enabled": status.is_some(),
         // The root updater installs the version written in the request file.
         "version_pinning": view.pinning,
+        // `POST /api/update/check` works, and whether a check request is still waiting.
+        "check_now": view.check_on_request,
+        "check_pending": tokio::fs::try_exists(check_request_file(u)).await.unwrap_or(false),
         "show_prerelease": show_pre,
         "update_available": update_available,
         "latest": latest,
@@ -597,6 +620,101 @@ pub(super) async fn install(
     queue_install(&app.cfg, &app.gate, &body)
         .await
         .into_response()
+}
+
+// ---------------------------------------------------------------- check ---
+
+/// Where the UI's check request goes: next to the install request (the root path unit watches
+/// `/var/lib/cuemix-web/update-check-request`).
+fn check_request_file(u: &crate::config::Update) -> PathBuf {
+    u.request_file.with_file_name(CHECK_REQUEST_NAME)
+}
+
+/// `POST /api/update/check`: the status code and a JSON answer (plain text when refused).
+/// `{"requested":true}` when a check was queued (or one is already waiting);
+/// `{"requested":false,"retry_after":N}` inside the cooldown, where the UI reuses the last
+/// answer. Both carry `checked_at` of the current status file, so the UI can tell when the
+/// new result has arrived, and `pending` (a check request is waiting for the root side).
+pub(super) async fn queue_check(
+    cfg: &WebConfig,
+    gate: &Cooldown,
+    body: &[u8],
+) -> (StatusCode, String) {
+    let u = &cfg.update;
+    let Some(status) = read_json(&u.status_file).await else {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "updates are not set up on this machine (run the setup script's update units)",
+        );
+    };
+    if !body.iter().all(u8::is_ascii_whitespace) {
+        return refuse(StatusCode::BAD_REQUEST, "no body expected");
+    }
+    if !view(&status).check_on_request {
+        return refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "this machine's updater cannot check on request yet: run the setup script's --update (deploy/proxmox-setup.sh --update, or deploy/linux-setup.sh) to refresh it",
+        );
+    }
+    let checked_at = status
+        .get("checked_at")
+        .and_then(Value::as_str)
+        .filter(|t| valid_timestamp(t));
+    let path = check_request_file(u);
+    if let Some(secs) = gate.remaining() {
+        let pending = tokio::fs::try_exists(&path).await.unwrap_or(false);
+        let answer = json!({
+            "requested": false,
+            "pending": pending,
+            "retry_after": secs,
+            "checked_at": checked_at,
+        });
+        return (StatusCode::OK, answer.to_string());
+    }
+    match queue_request(&path, "").await {
+        Ok(()) => tracing::info!("release check requested from the web UI"),
+        // One is already waiting for the root side: this click joins it.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "cannot create the check request");
+            return refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "cannot create the check request",
+            );
+        }
+    }
+    gate.mark();
+    let answer = json!({ "requested": true, "pending": true, "checked_at": checked_at });
+    (StatusCode::ACCEPTED, answer.to_string())
+}
+
+pub(super) async fn check(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !origin_allowed(&headers, &app.cfg) {
+        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    }
+    if !headers.contains_key(INSTALL_HEADER) {
+        return (StatusCode::FORBIDDEN, "missing x-cuemix-update header").into_response();
+    }
+    // It makes the root side contact GitHub: same rule as the other update writes.
+    if !super::admin::is_admin(&headers, &app.cfg) {
+        return (StatusCode::UNAUTHORIZED, super::admin::NOT_PAIRED).into_response();
+    }
+    if body.len() > MAX_BODY_BYTES {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "body is too large").into_response();
+    }
+    let (code, text) = queue_check(&app.cfg, &app.check_gate, &body).await;
+    let mut response = (code, text).into_response();
+    if code.is_success() {
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+    }
+    response
 }
 
 #[cfg(test)]
@@ -1392,6 +1510,187 @@ mod tests {
         );
         // No body: no content type needed, the newest of the channel is requested.
         assert_eq!(http_ct(addr, "POST", "/api/update", None, "").await, 202);
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    // ----------------------------------------------------------- check ---
+
+    /// A status file whose root side runs a check on request.
+    fn status_with_check() -> String {
+        let mut v: Value = serde_json::from_str(&status_text("0.6.0", true)).unwrap();
+        v["features"] = json!(["pin", "check"]);
+        v.to_string()
+    }
+
+    fn check_file(cfg: &WebConfig) -> PathBuf {
+        check_request_file(&cfg.update)
+    }
+
+    #[tokio::test]
+    async fn check_needs_the_status_file_and_the_check_feature() {
+        let gate = || Cooldown::new(std::time::Duration::ZERO);
+        let (cfg, dir) = setup("chk-none", None).await;
+        let (code, _) = queue_check(&cfg, &gate(), b"").await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!check_file(&cfg).exists());
+        let _ = tokio::fs::remove_dir_all(dir).await;
+
+        // An older root side: pin only, nobody would ever take the request.
+        let (cfg, dir) = setup("chk-old", Some(status_text("0.6.0", true))).await;
+        let (code, msg) = queue_check(&cfg, &gate(), b"").await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{msg}");
+        assert!(!check_file(&cfg).exists());
+        assert_eq!(status_json(&cfg).await["check_now"], false);
+        let _ = tokio::fs::remove_dir_all(dir).await;
+
+        let (cfg, dir) = setup("chk-ok", Some(status_with_check())).await;
+        assert_eq!(status_json(&cfg).await["check_now"], true);
+        assert_eq!(status_json(&cfg).await["check_pending"], false);
+        let (code, text) = queue_check(&cfg, &gate(), b" \n").await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["requested"], true);
+        assert_eq!(v["checked_at"], "2026-11-25T10:00:00Z");
+        // Empty, next to the install request, and never the install request itself.
+        assert_eq!(
+            check_file(&cfg),
+            cfg.update
+                .request_file
+                .with_file_name("update-check-request")
+        );
+        assert_eq!(tokio::fs::read(check_file(&cfg)).await.unwrap(), b"");
+        assert!(!cfg.update.request_file.exists());
+        assert_eq!(status_json(&cfg).await["check_pending"], true);
+        // A second click while it waits joins it.
+        let (code, _) = queue_check(&cfg, &gate(), b"").await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn check_refuses_a_body() {
+        let (cfg, dir) = setup("chk-body", Some(status_with_check())).await;
+        let gate = Cooldown::new(std::time::Duration::from_secs(30));
+        for bad in [&b"{}"[..], br#"{"version":"v9.0.0"}"#, b"x", b"\0"] {
+            let (code, _) = queue_check(&cfg, &gate, bad).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST);
+        }
+        assert!(!check_file(&cfg).exists());
+        // Refusals do not start the cooldown.
+        assert_eq!(queue_check(&cfg, &gate, b"").await.0, StatusCode::ACCEPTED);
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn a_check_inside_the_cooldown_reuses_the_last_answer() {
+        let (cfg, dir) = setup("chk-cool", Some(status_with_check())).await;
+        let gate = Cooldown::new(CHECK_COOLDOWN);
+        assert_eq!(queue_check(&cfg, &gate, b"").await.0, StatusCode::ACCEPTED);
+        // The root side took it; a new click right after does not queue another one.
+        tokio::fs::remove_file(check_file(&cfg)).await.unwrap();
+        let (code, text) = queue_check(&cfg, &gate, b"").await;
+        assert_eq!(code, StatusCode::OK);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["requested"], false);
+        assert_eq!(v["pending"], false);
+        assert_eq!(v["checked_at"], "2026-11-25T10:00:00Z");
+        let wait = v["retry_after"].as_u64().unwrap();
+        assert!((1..=CHECK_COOLDOWN.as_secs()).contains(&wait), "{wait}");
+        assert!(!check_file(&cfg).exists());
+        // The install gate is a separate clock.
+        let install_gate = Cooldown::new(INSTALL_COOLDOWN);
+        assert_eq!(
+            queue_install(&cfg, &install_gate, b"").await.0,
+            StatusCode::ACCEPTED
+        );
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn a_hostile_checked_at_is_not_echoed() {
+        let (cfg, dir) = setup("chk-ts", None).await;
+        let mut v: Value = serde_json::from_str(&status_with_check()).unwrap();
+        v["checked_at"] = json!("<img src=x onerror=alert(1)>");
+        tokio::fs::write(&cfg.update.status_file, v.to_string())
+            .await
+            .unwrap();
+        let (code, text) = queue_check(&cfg, &Cooldown::new(std::time::Duration::ZERO), b"").await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["checked_at"],
+            Value::Null
+        );
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn the_check_route_needs_the_header_the_admin_token_and_a_small_body() {
+        let (mut cfg, dir) = setup("chk-http", Some(status_with_check())).await;
+        let secret = "5a".repeat(32);
+        cfg.admin_token = crate::web::admin::AdminToken::parse(&secret);
+        let (engine, _link, _task) = crate::engine::start(crate::engine::EngineConfig::for_dir(
+            crate::state::Topology::default(),
+            &dir,
+        ))
+        .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_trigger, shutdown) = crate::engine::shutdown_channel();
+        tokio::spawn(super::super::server::serve(
+            listener,
+            engine,
+            cfg.clone(),
+            shutdown,
+        ));
+        let send = |headers: String, body: String| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "POST /api/update/check HTTP/1.1\r\nhost: {addr}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            let code: u16 = out
+                .split_whitespace()
+                .nth(1)
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0);
+            (
+                code,
+                out.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned(),
+            )
+        };
+        let hdr = "x-cuemix-update: 1\r\n".to_owned();
+        let auth = format!("{hdr}authorization: Bearer {secret}\r\n");
+
+        assert_eq!(send(String::new(), String::new()).await.0, 403);
+        assert_eq!(send(hdr.clone(), String::new()).await.0, 401);
+        let wrong = format!("{hdr}authorization: Bearer {}\r\n", "00".repeat(32));
+        assert_eq!(send(wrong, String::new()).await.0, 401);
+        let cross = format!("{auth}origin: http://evil.example\r\n");
+        assert_eq!(send(cross, String::new()).await.0, 403);
+        assert_eq!(
+            send(auth.clone(), "x".repeat(MAX_BODY_BYTES + 1)).await.0,
+            413
+        );
+        assert_eq!(send(auth.clone(), "{}".to_owned()).await.0, 400);
+        assert!(!check_file(&cfg).exists());
+
+        let (code, body) = send(auth.clone(), String::new()).await;
+        assert_eq!(code, 202);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["requested"],
+            true
+        );
+        assert!(check_file(&cfg).exists());
+        let (code, body) = send(auth, String::new()).await;
+        assert_eq!(code, 200, "inside the cooldown");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["requested"],
+            false
+        );
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
 }

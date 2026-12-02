@@ -230,6 +230,11 @@ export const S = {
       }
     },
     reloadNotice: 'New version available — reloading when you close this panel',
+    checkNow: 'Check for updates',
+    checking: 'Checking for updates…',
+    upToDate: 'Up to date',
+    checkFailed: 'Update check failed',
+    checkTimeout: 'The update check did not answer (is GitHub reachable from the server?)',
   },
   version: {
     title: 'Version',

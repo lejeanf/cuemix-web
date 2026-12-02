@@ -7,6 +7,10 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 TimeoutStartSec=2min
+# Also started by cuemix-update-check-request.path when the web UI asks for a check now: the
+# (empty) request is removed first, so a click during the run queues the next one. rm never
+# follows a planted symlink, it removes the link.
+ExecStartPre=-/bin/rm -f /var/lib/cuemix-web/update-check-request
 # Writes the result for the web UI; exit 10 = an update is available.
 ExecStart=/usr/local/sbin/cuemix-update --check --status-file /var/lib/cuemix-web/update-status.json
 SuccessExitStatus=10
