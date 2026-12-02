@@ -53,6 +53,12 @@ need attention. Preset files carry `schema_version`; see
   password-protected plugs are supported since 0.9.0, an optional admin token exists, and
   releases are minisign-signed. The audit is in `docs/SIMPLIFICATION-REVIEW.md`.
 
+### Removed
+- `POST /api/update/install`, an alias of `POST /api/update` (listed in ARCHITECTURE) that no
+  client used (the web UI, the deploy scripts and the tests all call `POST /api/update`).
+  A script that still calls the alias gets an error and installs nothing; use
+  `POST /api/update` (same body, same `x-cuemix-update` header).
+
 ### Security
 - The speaker plug's Digest client nonce now comes from the operating system's random source
   (`getrandom`, already used for the admin token) instead of hashed clock and hash-seed
