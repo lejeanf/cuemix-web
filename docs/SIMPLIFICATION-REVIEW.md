@@ -19,7 +19,7 @@ entries included:
 | [#71](https://github.com/lejeanf/cuemix-web/pull/71) | `refactor/eq-mapping-and-diff` | A1, A2, A12 | EQ arms of `feedback()` (exhaustive match) | −191 |
 | [#72](https://github.com/lejeanf/cuemix-web/pull/72) | `refactor/frontend-cleanups` | C1–C6, C8–C10, C14 | C7 (needs an `as Param` cast), C11/C12 (medium risk), C13 (no gain) | −88 |
 | [#73](https://github.com/lejeanf/cuemix-web/pull/73) | `refactor/deploy-shared-lib` | D1, D4 | E4 (`bash -n` kept, it is cheap) | −22 |
-| this PR | `refactor/ci-and-docs` | B2, E1, E2, E3, E5, E7, E8, E6 (partly) | — | about −34 |
+| this PR | `refactor/ci-and-docs` | E1, E2, E3, E5, E7, E8, E6 (partly) | B2 (rust-embed pin comment): after #63 (sha2/md-5 0.11) the pin itself can go, in its own PR | about −30 |
 
 Total: about −545 lines, below the ≈ 800 estimate. Several items gave less after rustfmt
 than the line counts suggested, and the medium-risk ones were left out. The MD items (A6,

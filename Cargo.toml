@@ -35,9 +35,8 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 # Random admin token (already in the dependency tree).
 getrandom = "0.3"
 # Frontend bundle embedded in the binary (frontend/dist must exist at build time).
-# Locked to 8.7.2 (+ rust-embed-impl/utils 8.7.2): >= 8.8 pulls sha2 0.11, a second copy next to
-# the sha2/digest 0.10 the plug's Digest auth (md-5) shares (measured: +1 crate, +7 once
-# tokio-tungstenite matches axum's 0.29). The MSRV reason (1.80) no longer applies.
+# Locked to 8.7.2 (+ rust-embed-impl/utils 8.7.2): >= 8.8 pulls sha2 0.11 ->
+# cpufeatures 0.3 (edition 2024, Rust >= 1.85) and broke the former MSRV 1.80 (pin kept; revisit now that MSRV is 1.85).
 rust-embed = { version = "8", features = ["mime-guess"] }
 # OSC over UDP
 # Without the default `std` feature: it only adds ISO-8601 formatting of OSC

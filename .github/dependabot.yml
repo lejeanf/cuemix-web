@@ -13,7 +13,8 @@ updates:
       rust-minor-patch:
         update-types: [minor, patch]
     ignore:
-      # >= 8.8 pulls a second sha2 (0.11) next to the 0.10 shared with md-5 (see Cargo.toml).
+      # >= 8.8 pulls sha2 0.11 -> cpufeatures 0.3 (edition 2024) and breaks
+      # the former MSRV 1.80 (docs/ARCHITECTURE.md D14); revisit with MSRV 1.85.
       - dependency-name: rust-embed
         versions: [">= 8.8"]
       - dependency-name: rust-embed-impl
