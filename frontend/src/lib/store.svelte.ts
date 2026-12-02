@@ -13,6 +13,7 @@ import { isHwMapped, isHwReadOnly, visibleTabs, type Tab } from './hwmap';
 import { S } from './strings';
 import { tabFromHash, toastTimeout } from './ui';
 import { LIVENESS_CHECK_MS, needsLivenessCheck, parseLaunchFlags, resolveSimple, shouldDropSilentSocket, shouldReconnectNow } from './launch';
+import { apiUrl } from './update';
 
 export type Link = 'offline' | 'connecting' | 'online' | 'demo';
 export type { Tab };
@@ -27,14 +28,7 @@ export const reconnectDelay = (attempt: number): number =>
 export function wsUrl(loc: Pick<Location, 'protocol' | 'host' | 'pathname'>): string {
   const scheme = loc.protocol === 'https:' ? 'wss:' : 'ws:';
   // Relative to the page so it works behind a reverse proxy subpath.
-  const base = loc.pathname.endsWith('/') ? loc.pathname : loc.pathname.replace(/[^/]*$/, '');
-  return `${scheme}//${loc.host}${base}ws`;
-}
-
-/** `/api/health` URL relative to the page (works behind a proxy subpath). */
-export function healthUrl(loc: Pick<Location, 'pathname'>): string {
-  const base = loc.pathname.endsWith('/') ? loc.pathname : loc.pathname.replace(/[^/]*$/, '');
-  return `${base}api/health`;
+  return `${scheme}//${loc.host}${apiUrl('ws', loc)}`;
 }
 
 const TABS: readonly Tab[] = ['mixer', 'input', 'output', 'reverb', 'probe'];
@@ -325,7 +319,7 @@ class Store {
 
   async refreshVersion(): Promise<void> {
     try {
-      const r = await fetch(healthUrl(location), { cache: 'no-store' });
+      const r = await fetch(apiUrl('api/health'), { cache: 'no-store' });
       const body = (await r.json()) as { version?: unknown };
       this.version = typeof body.version === 'string' ? body.version : null;
     } catch {

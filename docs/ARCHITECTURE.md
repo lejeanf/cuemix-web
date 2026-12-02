@@ -326,7 +326,7 @@ service).
 Échange : la première requête part **sans** identifiants. Sur `401` et seulement si un mot de passe
 est enregistré, la même requête est renvoyée une fois, sur une nouvelle connexion (`Connection: close`),
 avec `Authorization` calculé d'après `WWW-Authenticate` : Digest RFC 7616 (`SHA-256` préféré, `MD5`,
-variantes `-sess`, `qop=auth` ou sans `qop`, `opaque` renvoyé, `nc=00000001`, `cnonce` aléatoire) ;
+variantes `-sess`, `qop=auth` ou sans `qop`, `opaque` renvoyé, `nc=00000001`, `cnonce` aléatoire : 128 bits du générateur du système, `getrandom`) ;
 pour un Shelly Gen2+ : `HA1 = SHA256(admin:realm:pass)`, `HA2 = SHA256(GET:uri)`,
 `response = SHA256(HA1:nonce:nc:cnonce:auth:HA2)`. Basic (RFC 7617) seulement pour `shelly_gen1`,
 `tasmota` et `custom` (un `shelly_rpc` qui demande Basic est refusé). `auth-int`, `SHA-512-256` et
@@ -510,7 +510,8 @@ Trois acteurs, chacun avec ses droits :
   compromis pour exécuter du code sur la machine de build. Aucun paquet du lock n'en a besoin
   (seul `fsevents`, optionnel et macOS uniquement, en déclare un).
 * `.cargo/config.toml` : résolution compatible MSRV 1.85 (`cargo update` choisit des versions compatibles).
-* `ci.yml` : frontend → rust (matrice : stable = fmt, clippy `-D warnings`, tests ; 1.85 = `cargo check`) · shell (shellcheck) · gitleaks + RFC1918.
+* `ci.yml` : frontend → rust (matrice : stable = fmt, clippy `-D warnings`, tests ; 1.85 = `cargo check`) · shell (shellcheck, `deploy/*.sh` et `deploy/lib/*.sh`) · gitleaks + RFC1918.
+* `deploy/lib/common.sh` : journalisation, `run` (mode `--dry-run`), nettoyage du répertoire de travail, `install_if_changed` et liste des unités de mise à jour, partagés par `linux-setup.sh` et `proxmox-setup.sh` (exécutés depuis un clone du dépôt). `cuemix-update.sh` reste autonome : il est copié seul sur la machine.
 * `security.yml` : `cargo audit` · `npm audit` · dependency-review (PR) · CodeQL ; actions épinglées par SHA de commit.
 * `release.yml` : musl x86_64/aarch64/armv7 (`cargo-zigbuild`), `.deb`, GitHub Release, image
   `ghcr.io` amd64/arm64 (distroless `nonroot`). Depuis 0.7.2 : `permissions: {}` par défaut, les jobs qui
@@ -520,7 +521,14 @@ Trois acteurs, chacun avec ses droits :
   est publié avec la release (la copie signée par le job `sign`) et doit être ≤ au tag ; l'image Docker
   reprend le binaire des archives de la release. Toutes les actions, y compris celles de GitHub, sont
   épinglées par SHA de commit ; l'archive de gitleaks est vérifiée par sha256 ; l'image de base Docker est
-  épinglée par digest ; un lancement manuel (`workflow_dispatch`) construit sans rien publier.
+  épinglée par digest ; un lancement manuel (`workflow_dispatch`) sur une branche construit sans rien publier.
+* Release en une PR (D35, `docs/RELEASING.md`) : `scripts/bump-version.sh X.Y.Z` met la version dans `Cargo.toml`,
+  `Cargo.lock`, `frontend/package.json`, `frontend/package-lock.json` et date la section du CHANGELOG ;
+  `scripts/check-version.sh` vérifie qu'elles concordent (CI de chaque PR, `release-tag.yml`, préliminaire de
+  `release.yml`). `release-tag.yml` (push sur `main` touchant `Cargo.toml`, `contents: write` + `actions: write`,
+  aucun code tiers) crée le tag annoté `vX.Y.Z` s'il n'existe pas, puis lance `release.yml` sur ce tag par
+  `workflow_dispatch` (un tag créé avec `GITHUB_TOKEN` ne déclenche pas d'autre workflow). `release.yml` refuse
+  un tag qui a déjà une release (au préliminaire et juste avant la publication).
 * Releases signées par minisign (D32) : `cuemix-update` vérifie la signature (clé épinglée, nom de fichier exact)
   avant le sha256 et avant toute extraction.
 * `cuemix-update` n'exécute jamais en root un binaire seulement téléchargé : le contrôle `--version` passe par
@@ -632,6 +640,7 @@ Trois acteurs, chacun avec ses droits :
 | D32 | **Releases signées (minisign, 0.7.2)** : chaque fichier publié (`.tar.gz`, `.deb`, `min-version`) est signé par un job `sign` séparé, dans l'environnement GitHub protégé `release` (relecteur obligatoire, tags `v*`), qui n'exécute aucun code de build tiers et seul lit `MINISIGN_SECRET_KEY` / `MINISIGN_PASSWORD`. Le commentaire de confiance de chaque signature est `cuemix-web <nom du fichier>` ; le job vérifie tout contre `deploy/minisign.pub` avant publication. `cuemix-update` (clé épinglée `MINISIGN_PUBKEY`, égale à `deploy/minisign.pub`, vérifié par la CI), `linux-setup.sh` et le script de provisionnement Proxmox (clé passée par l'hôte) refusent tout fichier dont la signature est absente, invalide, d'une autre clé ou nomme un autre fichier ; `minisign` tourne sans privilèges. `min-version` non signé : ignoré (plancher intégré). Le sha256 reste vérifié | Le sha256 venait de la même release que le binaire : quiconque pouvait modifier une release (jeton volé, dépendance de build compromise) pouvait modifier les deux. Clé hors des jobs de build, approbation humaine à chaque release ; attestations GitHub écartées (un outil de plus dans le conteneur, dépendance à Sigstore) |
 | D33 | **Jeton admin facultatif** (0.7.2, désactivé par défaut) : `[web] admin_token = "auto"` génère un jeton (fichier 0600) et journalise une fois un lien d'appairage ; `cuemix-web --pair-link` le réaffiche (root). Un appareil appairé (cookie `HttpOnly`, `SameSite=Strict`, ou `Authorization: Bearer`) seul peut : installer une release, changer l'interrupteur des pré-versions (`/api/update*` → 401 sinon), `set_speaker_plug`, `test_speaker_plug`, `set_osc_settings` (erreur au seul client sinon). Le droit d'un WebSocket est fixé à l'ouverture ; l'interface rouvre sa connexion après l'appairage. Faders, présets, marche/arrêt restent ouverts. Révocation : supprimer le fichier et redémarrer | Le réseau domestique compte aussi des invités et des objets connectés : ce qui change le logiciel installé ou les cibles réseau du serveur ne doit pas leur être ouvert, sans imposer une connexion à chaque musicien. Le jeton est dans le fragment de l'URL, jamais dans un journal ni un `Referer` |
 | D34 | **Gestion des présets depuis l'interface** : `delete_preset`, `rename_preset` (refusé si le nouveau nom existe : rien n'est jamais écrasé ; le préset est réécrit sous le nouveau nom, champ `name` compris, puis l'ancien fichier est supprimé) et `set_preset_in_simple`. La liste des présets masqués dans la vue Simple est dans `<presets_dir>/.simple-view.json` (`{"hidden_in_simple":[…]}`), sans nouvelle clé de configuration ; aucun nom de préset ne peut commencer par `.`, donc ce fichier n'apparaît jamais dans la liste. L'événement `presets` porte `hidden` (sous-ensemble de `names`, absent des serveurs antérieurs) ; supprimer le préset actif efface `active_preset` (le son ne change pas), le renommer suit le nouveau nom ; le drapeau suit un renommage et disparaît avec une suppression | Le foyer ne voit dans la vue Simple que les présets utiles ; un fichier à part garde les présets eux-mêmes inchangés (compatibles avec les versions antérieures et avec l'export/import) |
+| D35 | **Release en une PR et une validation** (2026-12-01) : la PR de version (`scripts/bump-version.sh`) suffit ; sa fusion dans `main` crée le tag `vX.Y.Z` (`release-tag.yml`) et lance `release.yml` sur ce tag. La seule validation manuelle reste l'approbation de l'environnement `release` (relecteur obligatoire, tags `v*` seulement), qui seule donne accès à la clé de signature (D32) ; la fusion de la PR n'est **pas** cette validation (arbitrage mainteneur) | Moins d'étapes (plus de PR de version séparée ni de tag poussé à la main) sans affaiblir D32 : un jeton volé ou une fusion hâtive ne signe rien. Le lancement par `workflow_dispatch` sur le tag garde la règle « tags `v*` » de l'environnement, au lieu de l'ouvrir à `main` ; ni PAT ni GitHub App à stocker |
 
 ### Application écran d'accueil (iOS)
 

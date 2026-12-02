@@ -8,7 +8,5 @@ export function isValidLabelName(n: string): boolean {
   return len >= 1 && len <= LABEL_NAME_MAX && !/[\u0000-\u001f\u007f-\u009f؜​‎‏‪-‮⁠⁦-⁩﻿]/.test(n) && n.trim().length > 0;
 }
 
-export const isHexColor = (c: string): boolean => /^#[0-9A-Fa-f]{6}$/.test(c);
-
 export const clamp = (v: number, [lo, hi]: readonly [number, number]): number =>
   Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo;

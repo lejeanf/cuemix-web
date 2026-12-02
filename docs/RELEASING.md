@@ -1,0 +1,101 @@
+# Releasing cuemix-web
+
+A release is **one pull request and one approval**. The version bump goes through a
+normal PR. Merging it into `main` tags the release and builds it. The maintainer then
+approves the `release` environment, which lets the signing job read the key and the
+release be published.
+
+## Steps
+
+1. **Bump the version** on a branch (a fresh `release/vX.Y.Z` from `main`, or the feature
+   branch itself):
+
+   ```sh
+   scripts/bump-version.sh 0.9.1          # or 1.0.0-rc.1 for a pre-release
+   ```
+
+   It sets the version in `Cargo.toml`, `Cargo.lock`, `frontend/package.json` and
+   `frontend/package-lock.json`. It also turns the `## [Unreleased]` section of
+   `CHANGELOG.md` into `## [0.9.1] - <today, UTC>`, with a new empty `[Unreleased]`
+   above it. It refuses an empty `[Unreleased]` section, a version older than the current
+   one, and a tag that already exists. Commit the result as `chore(release): 0.9.1` and
+   open the PR.
+
+   If the release fixes a security hole or a serious bug, raise the version floor in the
+   same PR. The floor lives in `deploy/min-version`, `MIN_PIN_VERSION` in
+   `src/web/update.rs` and `MIN_VERSION` in `deploy/cuemix-update.sh` (see
+   `docs/ARCHITECTURE.md`, D31). CI checks that the three agree.
+
+2. **Merge the PR** once CI is green. CI's `One version everywhere` step
+   (`scripts/check-version.sh`) fails a bump that misses a file or the CHANGELOG section.
+
+3. **Approve the release.** On the merge, `release-tag.yml` tags the merge commit
+   `vX.Y.Z` and starts `release.yml` on that tag. The release workflow builds everything,
+   then stops at **Sign release files** and waits for the `release` environment approval
+   (GitHub sends the reviewer a notification). Open the run under **Actions → Release**,
+   check the tag and the build, and click **Review deployments → Approve**. The files are
+   then signed, checked against `deploy/minisign.pub`, and published. The Docker image is
+   pushed without waiting for the approval, as before.
+
+   A version containing `-` (for example `1.0.0-rc.1`) is published as a **pre-release**
+   and does not move the Docker `latest` tag.
+
+### When an agent prepares the release
+
+When the maintainer says "publish X.Y.Z", the agent does steps 1 and 2:
+- run `scripts/bump-version.sh`;
+- check that the `[Unreleased]` notes describe the release;
+- open the PR and resolve any merge conflicts.
+
+The agent never pushes tags and never approves the `release` environment. The approval
+in step 3 stays the maintainer's single manual validation.
+
+## What the pipeline checks
+
+| Where | Check |
+|---|---|
+| CI on every PR (`ci.yml`) | `scripts/check-version.sh`: Cargo.toml = Cargo.lock = package.json = package-lock.json, a dated CHANGELOG section for that version, `deploy/min-version` ≤ version |
+| `release-tag.yml` (push to `main` touching `Cargo.toml`) | the same checks; does nothing if `vX.Y.Z` already exists; refuses a version older than the newest `v*` tag |
+| `release.yml` preflight | the same checks plus tag = version; refuses a tag that already has a GitHub Release |
+| `release.yml` sign | every signature verifies against `deploy/minisign.pub` with the trusted comment `cuemix-web <file name>` |
+| `release.yml` publish | refuses again if a release with that tag appeared while the run waited for approval |
+
+The `release tags` ruleset also forbids updating or deleting `v*` tags, so a published
+version can never point at other code.
+
+## Why it is built this way
+
+- **The signing key stays behind a human.** `MINISIGN_SECRET_KEY` and `MINISIGN_PASSWORD`
+  are secrets of the `release` environment only: required reviewer, deployments from tags
+  `v*` only. Only the `sign` job reads them. It runs no third-party build code and has a
+  read-only token. Merging a PR is not enough to sign anything, and `GITHUB_TOKEN` cannot
+  approve a deployment.
+- **Tag, then dispatch.** A tag created with `GITHUB_TOKEN` does not start other workflows.
+  `workflow_dispatch` is the documented exception, so `release-tag.yml` starts
+  `release.yml` explicitly on the new tag. The release run's ref is `refs/tags/vX.Y.Z`,
+  exactly as for a tag pushed by hand, so the environment's "tags `v*` only" policy did
+  not have to be widened to `main`.
+- **Least privilege.** `release-tag.yml` has `contents: write` (create the tag) and
+  `actions: write` (start the release). It runs no npm or cargo code: only the
+  repository's own shell script, `node` to read JSON, and `gh`. In `release.yml`, the
+  jobs that run third-party build code keep a read-only token. Only `publish` can write
+  the release and only `docker` can push the image. Every action is pinned by commit
+  SHA, release builds use no caches, and no workflow uses `pull_request_target` or exposes
+  secrets to PR runs.
+- **No PAT or GitHub App.** Nothing new to store or rotate.
+
+## Other ways to release
+
+- **Push a tag by hand** (`git tag -a v0.9.1 -m "cuemix-web v0.9.1" && git push origin v0.9.1`)
+  still starts `release.yml` directly. `release-tag.yml` then sees the tag and does nothing.
+- **Re-start a release** whose run failed before publishing (the tag exists, no release):
+  **Actions → Release → Run workflow**, "Use workflow from" = the tag, or
+  `gh workflow run release.yml --ref vX.Y.Z`. A tag that already has a release is refused.
+- **Dry run:** start `release.yml` on a branch. It builds and checks everything but
+  signs and publishes nothing.
+
+## One-time setup
+
+See the README, section *Releases (maintainers)*: the minisign key pair, the
+`release` environment (required reviewer, deployments limited to tags `v*`) and its two
+secrets. The workflow needs no other repository setting.
