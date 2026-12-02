@@ -24,8 +24,10 @@ path = "src/main.rs"
 # Runtime
 tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "io-util"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-# MOTU binary WebSocket client (ws://<MOTU_IP>:1280)
-tokio-tungstenite = "0.30"
+# MOTU binary WebSocket client (ws://<MOTU_IP>:1280). Kept at axum's own version (axum 0.8 ->
+# 0.29) so tungstenite is built once; 0.30 only adds a server-side check we do not use here and
+# a second rand/sha1/digest stack (13 crates). Bump together with axum (dependabot ignores it).
+tokio-tungstenite = "0.29"
 # HTTP + JSON WebSocket server for the frontend
 axum = { version = "0.8", features = ["ws"] }
 # The accept loop itself (axum::serve has no header-read timeout): already used by axum.

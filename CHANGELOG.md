@@ -12,6 +12,12 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Changed
+- Dependencies: `tokio-tungstenite` back to 0.29, the version axum 0.8 already uses, so
+  tungstenite is built once: 124 → 111 runtime crates (a second `rand`/`sha1`/`digest`
+  stack is gone). The MOTU WebSocket client is unchanged (0.30 only added a server-side
+  check). Dependabot keeps it in step with axum (`docs/ARCHITECTURE.md` D35).
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
