@@ -33,8 +33,8 @@
 
 use super::protocol::{Frame, ProtocolError, Value, ValueKind};
 use crate::state::{
-    self, dsp_limits, eq_band_mode_allowed, ClockSource, OpticalMode, Param, SampleRate,
-    OUTPUT_EQ_UNUSED_SLOT,
+    self, dsp_limits, eq_band_mode_allowed, eq_parts, ClockSource, EqField, OpticalMode, Param,
+    SampleRate, OUTPUT_EQ_UNUSED_SLOT,
 };
 
 /// One row of the property table.
@@ -459,59 +459,21 @@ fn int32(v: u32) -> i32 {
 
 /// Decode an EQ frame (`base` = mode prop of the input or output EQ).
 fn decode_eq(frame: &Frame, output: bool) -> Option<Param> {
-    use Param as P;
     let (base, channels, bands) = if output {
         (P_OUT_EQ_MODE, N_OUT_EQ, N_OUT_EQ_BANDS)
     } else {
         (P_IN_EQ_MODE, N_INPUTS, N_IN_EQ_BANDS)
     };
     let (ch, band) = eq_slot(frame.index, channels, bands)?;
-    let p = match (frame.prop_id - base, &frame.value, output) {
-        (0, Value::U8(mode), false) => P::InputEqMode {
-            ch,
-            band,
-            mode: *mode,
-        },
-        (1, Value::U8(b), false) => P::InputEqBypass {
-            ch,
-            band,
-            on: *b != 0,
-        },
-        (2, Value::U32(hz), false) => P::InputEqFreq {
-            ch,
-            band,
-            hz: f64::from(int32(*hz)),
-        },
-        (3, Value::Fixed(db), false) => P::InputEqGain { ch, band, db: *db },
-        (4, Value::Fixed(o), false) => P::InputEqBw {
-            ch,
-            band,
-            octaves: *o,
-        },
-        (0, Value::U8(mode), true) => P::OutputEqMode {
-            ch,
-            band,
-            mode: *mode,
-        },
-        (1, Value::U8(b), true) => P::OutputEqBypass {
-            ch,
-            band,
-            on: *b != 0,
-        },
-        (2, Value::U32(hz), true) => P::OutputEqFreq {
-            ch,
-            band,
-            hz: f64::from(int32(*hz)),
-        },
-        (3, Value::Fixed(db), true) => P::OutputEqGain { ch, band, db: *db },
-        (4, Value::Fixed(o), true) => P::OutputEqBw {
-            ch,
-            band,
-            octaves: *o,
-        },
+    let field = match (frame.prop_id - base, &frame.value) {
+        (0, Value::U8(mode)) => EqField::Mode(*mode),
+        (1, Value::U8(b)) => EqField::Bypass(*b != 0),
+        (2, Value::U32(hz)) => EqField::Freq(f64::from(int32(*hz))),
+        (3, Value::Fixed(db)) => EqField::Gain(*db),
+        (4, Value::Fixed(o)) => EqField::Bw(*o),
         _ => return None,
     };
-    Some(p)
+    Some(field.param(output, ch, band))
 }
 
 /// Hardware frame → DSP / reverb / clock param (`None` = not one of them).
@@ -622,23 +584,15 @@ fn fixed_value(v: f64, limits: (f64, f64)) -> Result<Value, ProtocolError> {
 /// does not offer yield no frame.
 fn encode_eq_param(param: &Param) -> Result<Vec<Frame>, ProtocolError> {
     use dsp_limits as L;
-    use Param as P;
-    let (output, ch, band, field, value) = match *param {
-        P::InputEqMode { ch, band, mode } => (false, ch, band, 0, Value::U8(mode)),
-        P::InputEqBypass { ch, band, on } => (false, ch, band, 1, Value::U8(u8::from(on))),
-        P::InputEqFreq { ch, band, hz } => (false, ch, band, 2, freq_value(hz)?),
-        P::InputEqGain { ch, band, db } => (false, ch, band, 3, fixed_value(db, L::EQ_GAIN_DB)?),
-        P::InputEqBw { ch, band, octaves } => {
-            (false, ch, band, 4, fixed_value(octaves, L::EQ_BW_OCT)?)
-        }
-        P::OutputEqMode { ch, band, mode } => (true, ch, band, 0, Value::U8(mode)),
-        P::OutputEqBypass { ch, band, on } => (true, ch, band, 1, Value::U8(u8::from(on))),
-        P::OutputEqFreq { ch, band, hz } => (true, ch, band, 2, freq_value(hz)?),
-        P::OutputEqGain { ch, band, db } => (true, ch, band, 3, fixed_value(db, L::EQ_GAIN_DB)?),
-        P::OutputEqBw { ch, band, octaves } => {
-            (true, ch, band, 4, fixed_value(octaves, L::EQ_BW_OCT)?)
-        }
-        _ => return Ok(Vec::new()),
+    let Some((output, ch, band, eq)) = eq_parts(param) else {
+        return Ok(Vec::new());
+    };
+    let (field, value) = match eq {
+        EqField::Mode(mode) => (0, Value::U8(mode)),
+        EqField::Bypass(on) => (1, Value::U8(u8::from(on))),
+        EqField::Freq(hz) => (2, freq_value(hz)?),
+        EqField::Gain(db) => (3, fixed_value(db, L::EQ_GAIN_DB)?),
+        EqField::Bw(octaves) => (4, fixed_value(octaves, L::EQ_BW_OCT)?),
     };
     if output && ch == OUTPUT_EQ_UNUSED_SLOT {
         return Ok(Vec::new());
@@ -646,7 +600,7 @@ fn encode_eq_param(param: &Param) -> Result<Vec<Frame>, ProtocolError> {
     // Only the filter types CueMix 5 offers per band (see
     // `state::eq_mode_allowed`). Any other mode byte (OSC, imported preset) is
     // never written.
-    if let P::InputEqMode { mode, .. } | P::OutputEqMode { mode, .. } = *param {
+    if let EqField::Mode(mode) = eq {
         if !eq_band_mode_allowed(output, band, mode) {
             return Ok(Vec::new());
         }

@@ -32,6 +32,10 @@ need attention. Preset files carry `schema_version`; see
   body control-character check shared. Hardware constants in the MOTU property map now come
   from `state.rs`, so they cannot drift. No behaviour change
   (`docs/SIMPLIFICATION-REVIEW.md`, PR 2).
+- Internal: the EQ band fields are mapped once (`state::EqField`) and reused by the MOTU
+  property encoder/decoder and the OSC parser; the state diff (`params_between`, used for
+  preset recall and the full OSC dump) is written with a small collector, same params in the
+  same order. No behaviour change (`docs/SIMPLIFICATION-REVIEW.md`, PR 3).
 
 ### Security
 - The speaker plug's Digest client nonce now comes from the operating system's random source
