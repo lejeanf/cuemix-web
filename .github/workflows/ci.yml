@@ -49,33 +49,16 @@ jobs:
           retention-days: 7
 
   rust:
-    name: Rust (fmt, clippy, test)
+    # One job per toolchain; the names are the required status checks.
+    name: ${{ matrix.name }}
     needs: frontend
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: frontend-dist
-          path: frontend/dist
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Format
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
-      - name: Test
-        run: cargo test --locked --all-targets
-
-  msrv:
-    name: MSRV (1.85)
-    needs: frontend
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Rust (fmt, clippy, test)", toolchain: stable, components: "rustfmt, clippy" }
+          - { name: "MSRV (1.85)", toolchain: "1.85", components: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,9 +71,21 @@ jobs:
       # ref like @1.85.0 as a version and "bumps" it to a nonexistent Rust.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: "1.85"
+          toolchain: ${{ matrix.toolchain }}
+          components: ${{ matrix.components }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo check --locked --all-targets
+      - name: Format
+        if: matrix.toolchain == 'stable'
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        if: matrix.toolchain == 'stable'
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        if: matrix.toolchain == 'stable'
+        run: cargo test --locked --all-targets
+      - name: Check (MSRV)
+        if: matrix.toolchain != 'stable'
+        run: cargo check --locked --all-targets
 
   shell:
     name: Shell scripts (bash -n + shellcheck)
@@ -100,9 +95,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Syntax check
-        run: for f in deploy/*.sh scripts/*.sh; do bash -n "$f"; done
+        run: for f in deploy/*.sh deploy/lib/*.sh scripts/*.sh; do bash -n "$f"; done
       - name: shellcheck (preinstalled on ubuntu-latest)
-        run: shellcheck --version && shellcheck -x deploy/*.sh scripts/*.sh
+        run: shellcheck --version && shellcheck -x deploy/*.sh deploy/lib/*.sh scripts/*.sh
       - name: One version everywhere
         # A merge that changes the version tags and releases it (release-tag.yml): an
         # incomplete bump must fail here, before the merge.

@@ -306,7 +306,6 @@ enum SessionEnd {
     Lost,
 }
 
-/// Decode one raw binary message (never panics; unknown/malformed gives `None`).
 /// Payload of a meter frame (`[6000][index][bytes…]`), if `bytes` is one.
 fn meter_payload(bytes: &[u8]) -> Option<&[u8]> {
     (bytes.get(..2) == Some(&METERS_PROP_ID.to_be_bytes()[..]))

@@ -878,7 +878,7 @@ do_update() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_step "Plan (dry run)"
     dry "download ${tarball} (or the .deb) and its .sha256 from ${RELEASE_BASE}/${TAG}/"
-    dry "verify sha256, unpack, and require the new binary to report ${VERSION}"
+    dry "verify the minisign signature and sha256, unpack, and require the new binary to report ${VERSION}"
     dry "keep ${BIN} as ${PREV}, install the new binary as ${NEW}, mv -f over ${BIN}"
     dry "systemctl restart ${SERVICE}; poll http://127.0.0.1:$(http_port)/api/health for ${HEALTH_TIMEOUT}s"
     dry "on failure: restore ${PREV}, restart, check health, print journal, exit ${EXIT_ROLLED_BACK}"
@@ -932,7 +932,7 @@ main() {
   fi
 }
 
-# Not when sourced (the tests call the functions above).
+# Only when executed, not when sourced.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   main "$@"
 fi

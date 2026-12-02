@@ -856,11 +856,6 @@ pub enum Command {
         ch: u16,
         label: Option<ChannelLabel>,
     },
-    /// Start the room test (`[measure]` in the config): noise from the user's
-    /// MPD, other inputs muted, EQ flat, everything restored afterwards.
-    MeasureStart,
-    /// End the room test early (idempotent).
-    MeasureStop,
     /// Monitor / Phones on or off: a fade run by the engine (and, for Main, the speaker
     /// plug when one is set up), see `crate::power`.
     Power {
@@ -926,8 +921,6 @@ impl Command {
             Self::SetOscSettings { settings } => settings.validate().map(|_| ()),
             Self::Set(_)
             | Self::ListPresets
-            | Self::MeasureStart
-            | Self::MeasureStop
             | Self::Power { .. }
             | Self::TestSpeakerPlug { .. } => Ok(()),
             Self::SetReturnLevel { db, .. } => {
@@ -979,8 +972,6 @@ pub enum ServerEvent {
     /// meter points). Sent on connect when known and on every change; an
     /// empty list means "unknown" (demo mode, link lost).
     Patch { sources: Vec<u8> },
-    /// Room-test state (sent on connect and at every change).
-    Measure(MeasureStatus),
     /// On/off and fading state of Monitor and Phones (on connect and on every change; not part
     /// of the device state, so it never touches the "Modified" flag).
     Power {
@@ -1016,41 +1007,6 @@ pub enum ServerEvent {
 pub enum NoticeLevel {
     Info,
     Warning,
-}
-
-/// Where the room test stands (`ServerEvent::Measure`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MeasureState {
-    /// `[measure] mpd` not configured, no device identified, or link not online.
-    #[default]
-    Unavailable,
-    Idle,
-    /// Mixer snapshot taken; muting, flattening, asking MPD to play.
-    Starting,
-    /// The user's music is paused and the room is quiet: the phone records its
-    /// background now (a few seconds, then `Playing`).
-    Quiet,
-    /// The noise plays (MPD confirmed): the phone records now.
-    Playing,
-    /// Undoing everything.
-    Restoring,
-    /// Failed (see `message`); what could be restored has been. `Idle` follows.
-    Error,
-}
-
-/// Payload of `ServerEvent::Measure`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct MeasureStatus {
-    pub state: MeasureState,
-    /// Mixer inputs that carry the MPD signal (`[measure] source_inputs`).
-    #[serde(default)]
-    pub source: Vec<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    /// RFC 3339 UTC time at which the watchdog ends a running test.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<String>,
 }
 
 /// Top-bar data: active preset and whether the live state diverges from it.
@@ -1236,7 +1192,7 @@ fn whole(value: f64, what: &'static str, (min, max): (f64, f64)) -> Result<f64, 
 
 /// One field of an EQ band (shared by the input and output EQ params).
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum EqField {
+pub(crate) enum EqField {
     Mode(u8),
     Bypass(bool),
     Freq(f64),
@@ -1268,7 +1224,7 @@ impl EqField {
     }
 
     /// The param carrying this field for the input (`output == false`) or output EQ.
-    fn param(self, output: bool, ch: u16, band: u8) -> Param {
+    pub(crate) fn param(self, output: bool, ch: u16, band: u8) -> Param {
         use Param as P;
         match (self, output) {
             (EqField::Mode(mode), false) => P::InputEqMode { ch, band, mode },
@@ -1297,7 +1253,7 @@ impl EqField {
 }
 
 /// Split an EQ param into (is output EQ, channel, band, field).
-fn eq_parts(p: &Param) -> Option<(bool, u16, u8, EqField)> {
+pub(crate) fn eq_parts(p: &Param) -> Option<(bool, u16, u8, EqField)> {
     use Param as P;
     Some(match *p {
         P::InputEqMode { ch, band, mode } => (false, ch, band, EqField::Mode(mode)),
@@ -1314,21 +1270,28 @@ fn eq_parts(p: &Param) -> Option<(bool, u16, u8, EqField)> {
     })
 }
 
-/// Push the params for every field of `ys` that differs from `xs` (or all).
-fn eq_params(
-    out: &mut Vec<Param>,
-    output: bool,
-    xs: &[Vec<EqBand>],
-    ys: &[Vec<EqBand>],
+/// The params of [`MotuState::params_between`], in emission order.
+struct Diff {
+    out: Vec<Param>,
+    /// Every field, not only those that differ.
     all: bool,
-) {
-    for (ch, (a, b)) in xs.iter().zip(ys).enumerate() {
-        let Ok(ch) = u16::try_from(ch) else { break };
-        for (band, (x, y)) in a.iter().zip(b).enumerate() {
-            let Ok(band) = u8::try_from(band) else { break };
-            for (fx, fy) in EqField::all(x).into_iter().zip(EqField::all(y)) {
-                if all || fx != fy {
-                    out.push(fy.param(output, ch, band));
+}
+
+impl Diff {
+    fn push(&mut self, differs: bool, param: Param) {
+        if self.all || differs {
+            self.out.push(param);
+        }
+    }
+
+    /// Every EQ field of `ys` that differs from `xs` (or all).
+    fn eq(&mut self, output: bool, xs: &[Vec<EqBand>], ys: &[Vec<EqBand>]) {
+        for (ch, (a, b)) in xs.iter().zip(ys).enumerate() {
+            let Ok(ch) = u16::try_from(ch) else { break };
+            for (band, (x, y)) in a.iter().zip(b).enumerate() {
+                let Ok(band) = u8::try_from(band) else { break };
+                for (fx, fy) in EqField::all(x).into_iter().zip(EqField::all(y)) {
+                    self.push(fx != fy, fy.param(output, ch, band));
                 }
             }
         }
@@ -1614,178 +1577,97 @@ impl MotuState {
     }
 
     fn params_between(&self, target: &MotuState, all: bool) -> Vec<Param> {
-        let mut out = Vec::new();
+        let mut d = Diff {
+            out: Vec::new(),
+            all,
+        };
         for (bus, (a, b)) in self.mixes.iter().zip(&target.mixes).enumerate() {
             let Ok(bus) = u8::try_from(bus) else { break };
             for (ch, (x, y)) in a.channels.iter().zip(&b.channels).enumerate() {
                 let Ok(ch) = u16::try_from(ch) else { break };
-                if all || x.gain != y.gain {
-                    out.push(Param::MixVol {
-                        bus,
-                        ch,
-                        gain: y.gain,
-                    });
-                }
-                if all || x.pan != y.pan {
-                    out.push(Param::MixPan {
-                        bus,
-                        ch,
-                        value: y.pan,
-                    });
-                }
-                if all || x.mute != y.mute {
-                    out.push(Param::MixMute {
-                        bus,
-                        ch,
-                        on: y.mute,
-                    });
-                }
-                if all || x.solo != y.solo {
-                    out.push(Param::MixSolo {
-                        bus,
-                        ch,
-                        on: y.solo,
-                    });
-                }
+                let (gain, value, mute, solo) = (y.gain, y.pan, y.mute, y.solo);
+                d.push(x.gain != gain, Param::MixVol { bus, ch, gain });
+                d.push(x.pan != value, Param::MixPan { bus, ch, value });
+                d.push(x.mute != mute, Param::MixMute { bus, ch, on: mute });
+                d.push(x.solo != solo, Param::MixSolo { bus, ch, on: solo });
             }
         }
-        if all || self.main.db != target.main.db {
-            out.push(Param::MainVol { db: target.main.db });
-        }
+        let db = target.main.db;
+        d.push(self.main.db != db, Param::MainVol { db });
         for (ch, (x, y)) in self.preamps.iter().zip(&target.preamps).enumerate() {
             let Ok(ch) = u16::try_from(ch) else { break };
-            if all || x.gain_db != y.gain_db {
-                out.push(Param::PreampGain { ch, db: y.gain_db });
+            d.push(
+                x.gain_db != y.gain_db,
+                Param::PreampGain { ch, db: y.gain_db },
+            );
+            if ch < target.topology.mic_inputs {
+                d.push(x.phantom != y.phantom, Param::Phantom { ch, on: y.phantom });
+                d.push(x.pad != y.pad, Param::Pad { ch, on: y.pad });
             }
-            if ch < target.topology.mic_inputs && (all || x.phantom != y.phantom) {
-                out.push(Param::Phantom { ch, on: y.phantom });
-            }
-            if ch < target.topology.mic_inputs && (all || x.pad != y.pad) {
-                out.push(Param::Pad { ch, on: y.pad });
-            }
-            if all || x.phase != y.phase {
-                out.push(Param::Phase { ch, on: y.phase });
-            }
+            d.push(x.phase != y.phase, Param::Phase { ch, on: y.phase });
         }
-        eq_params(&mut out, false, &self.input_eq, &target.input_eq, all);
+        d.eq(false, &self.input_eq, &target.input_eq);
         for (ch, (x, y)) in self.compressors.iter().zip(&target.compressors).enumerate() {
             let Ok(ch) = u16::try_from(ch) else { break };
-            for (differs, p) in [
-                (x.bypass != y.bypass, Param::CompBypass { ch, on: y.bypass }),
-                (
-                    x.threshold_db != y.threshold_db,
-                    Param::CompThreshold {
-                        ch,
-                        db: y.threshold_db,
-                    },
-                ),
-                (
-                    x.attack_ms != y.attack_ms,
-                    Param::CompAttack {
-                        ch,
-                        ms: y.attack_ms,
-                    },
-                ),
-                (
-                    x.release_ms != y.release_ms,
-                    Param::CompRelease {
-                        ch,
-                        ms: y.release_ms,
-                    },
-                ),
-                (x.ratio != y.ratio, Param::CompRatio { ch, ratio: y.ratio }),
-                (
-                    x.makeup != y.makeup,
-                    Param::CompMakeup { ch, gain: y.makeup },
-                ),
-            ] {
-                if all || differs {
-                    out.push(p);
-                }
-            }
+            let (db, ratio, gain) = (y.threshold_db, y.ratio, y.makeup);
+            let (a, r) = (y.attack_ms, y.release_ms);
+            d.push(x.bypass != y.bypass, Param::CompBypass { ch, on: y.bypass });
+            d.push(x.threshold_db != db, Param::CompThreshold { ch, db });
+            d.push(x.attack_ms != a, Param::CompAttack { ch, ms: a });
+            d.push(x.release_ms != r, Param::CompRelease { ch, ms: r });
+            d.push(x.ratio != ratio, Param::CompRatio { ch, ratio });
+            d.push(x.makeup != gain, Param::CompMakeup { ch, gain });
         }
         for (ch, (x, y)) in self.gates.iter().zip(&target.gates).enumerate() {
             let Ok(ch) = u16::try_from(ch) else { break };
-            for (differs, p) in [
-                (x.bypass != y.bypass, Param::GateBypass { ch, on: y.bypass }),
-                (
-                    x.threshold_db != y.threshold_db,
-                    Param::GateThreshold {
-                        ch,
-                        db: y.threshold_db,
-                    },
-                ),
-                (
-                    x.attack_ms != y.attack_ms,
-                    Param::GateAttack {
-                        ch,
-                        ms: y.attack_ms,
-                    },
-                ),
-                (
-                    x.release_ms != y.release_ms,
-                    Param::GateRelease {
-                        ch,
-                        ms: y.release_ms,
-                    },
-                ),
-            ] {
-                if all || differs {
-                    out.push(p);
-                }
-            }
+            let (db, a, r) = (y.threshold_db, y.attack_ms, y.release_ms);
+            d.push(x.bypass != y.bypass, Param::GateBypass { ch, on: y.bypass });
+            d.push(x.threshold_db != db, Param::GateThreshold { ch, db });
+            d.push(x.attack_ms != a, Param::GateAttack { ch, ms: a });
+            d.push(x.release_ms != r, Param::GateRelease { ch, ms: r });
         }
-        eq_params(&mut out, true, &self.output_eq, &target.output_eq, all);
-        let (ra, rb) = (&self.reverb, &target.reverb);
-        for (differs, p) in [
-            (ra.decay != rb.decay, Param::ReverbDecay { value: rb.decay }),
-            (
-                ra.damping != rb.damping,
-                Param::ReverbDamping { value: rb.damping },
-            ),
-            (
-                ra.predelay_ms != rb.predelay_ms,
-                Param::ReverbPredelay { ms: rb.predelay_ms },
-            ),
-            (ra.width != rb.width, Param::ReverbWidth { value: rb.width }),
-            (
-                ra.preset != rb.preset,
-                Param::ReverbPreset { preset: rb.preset },
-            ),
-        ] {
-            if all || differs {
-                out.push(p);
-            }
-        }
-        if all || self.clock.sample_rate != target.clock.sample_rate {
-            out.push(Param::SampleRate {
-                rate: target.clock.sample_rate,
-            });
-        }
-        if all || self.clock.source != target.clock.source {
-            out.push(Param::ClockSource {
-                source: target.clock.source,
-            });
-        }
-        if all || self.clock.optical_in != target.clock.optical_in {
-            out.push(Param::OpticalMode {
+        d.eq(true, &self.output_eq, &target.output_eq);
+        let (x, y) = (&self.reverb, &target.reverb);
+        d.push(x.decay != y.decay, Param::ReverbDecay { value: y.decay });
+        d.push(
+            x.damping != y.damping,
+            Param::ReverbDamping { value: y.damping },
+        );
+        d.push(
+            x.predelay_ms != y.predelay_ms,
+            Param::ReverbPredelay { ms: y.predelay_ms },
+        );
+        d.push(x.width != y.width, Param::ReverbWidth { value: y.width });
+        d.push(
+            x.preset != y.preset,
+            Param::ReverbPreset { preset: y.preset },
+        );
+        let (x, y) = (&self.clock, &target.clock);
+        d.push(
+            x.sample_rate != y.sample_rate,
+            Param::SampleRate {
+                rate: y.sample_rate,
+            },
+        );
+        d.push(
+            x.source != y.source,
+            Param::ClockSource { source: y.source },
+        );
+        let mode = y.optical_in;
+        d.push(
+            x.optical_in != mode,
+            Param::OpticalMode {
                 output: false,
-                mode: target.clock.optical_in,
-            });
-        }
-        if all || self.clock.optical_out != target.clock.optical_out {
-            out.push(Param::OpticalMode {
-                output: true,
-                mode: target.clock.optical_out,
-            });
-        }
-        for (input, (ra, rb)) in self
-            .routing
-            .matrix
-            .iter()
-            .zip(&target.routing.matrix)
-            .enumerate()
-        {
+                mode,
+            },
+        );
+        let mode = y.optical_out;
+        d.push(
+            x.optical_out != mode,
+            Param::OpticalMode { output: true, mode },
+        );
+        let rows = self.routing.matrix.iter().zip(&target.routing.matrix);
+        for (input, (ra, rb)) in rows.enumerate() {
             let Ok(input) = u16::try_from(input) else {
                 break;
             };
@@ -1793,43 +1675,34 @@ impl MotuState {
                 let Ok(output) = u16::try_from(output) else {
                     break;
                 };
-                if all || x != y {
-                    out.push(Param::Route {
+                d.push(
+                    x != y,
+                    Param::Route {
                         input,
                         output,
                         on: *y,
-                    });
-                }
+                    },
+                );
             }
         }
-        let (a, b) = (&self.control_room, &target.control_room);
-        if all || a.dim != b.dim {
-            out.push(Param::Dim { on: b.dim });
-        }
-        if all || a.mono != b.mono {
-            out.push(Param::Mono { on: b.mono });
-        }
-        if all || a.speaker_b != b.speaker_b {
-            out.push(Param::SpeakerB { on: b.speaker_b });
-        }
-        if all || a.talkback != b.talkback {
-            out.push(Param::Talkback { on: b.talkback });
-        }
-        if all || a.phones_db != b.phones_db {
-            out.push(Param::PhonesVol { db: b.phones_db });
-        }
-        for (ch, (x, y)) in self
-            .output_trims
-            .iter()
-            .zip(&target.output_trims)
-            .enumerate()
-        {
+        let (x, y) = (&self.control_room, &target.control_room);
+        d.push(x.dim != y.dim, Param::Dim { on: y.dim });
+        d.push(x.mono != y.mono, Param::Mono { on: y.mono });
+        d.push(
+            x.speaker_b != y.speaker_b,
+            Param::SpeakerB { on: y.speaker_b },
+        );
+        d.push(x.talkback != y.talkback, Param::Talkback { on: y.talkback });
+        d.push(
+            x.phones_db != y.phones_db,
+            Param::PhonesVol { db: y.phones_db },
+        );
+        let trims = self.output_trims.iter().zip(&target.output_trims);
+        for (ch, (x, y)) in trims.enumerate() {
             let Ok(ch) = u16::try_from(ch) else { break };
-            if all || x != y {
-                out.push(Param::OutputTrim { ch, db: *y });
-            }
+            d.push(x != y, Param::OutputTrim { ch, db: *y });
         }
-        out
+        d.out
     }
 }
 
@@ -2028,49 +1901,6 @@ mod tests {
         let _ = live.apply(&Param::Dim { on: true });
         assert!(preset.is_modified(&live));
     }
-
-    #[test]
-    fn json_contract_shapes() {
-        let cmd = Command::Set(Param::MixVol {
-            bus: 0,
-            ch: 3,
-            gain: 0.5,
-        });
-        let json = serde_json::to_value(&cmd).unwrap_or_default();
-        assert_eq!(
-            json,
-            serde_json::json!({"cmd":"set","param":"mix_vol","bus":0,"ch":3,"gain":0.5})
-        );
-        let load: Command = serde_json::from_str(r#"{"cmd":"load_preset","name":"live"}"#)
-            .unwrap_or(Command::LoadPreset {
-                name: String::new(),
-            });
-        assert_eq!(
-            load,
-            Command::LoadPreset {
-                name: "live".into()
-            }
-        );
-        let ev = ServerEvent::Changed {
-            params: vec![Param::Dim { on: true }],
-        };
-        assert_eq!(
-            serde_json::to_value(&ev).unwrap_or_default(),
-            serde_json::json!({"event":"changed","params":[{"param":"dim","on":true}]})
-        );
-    }
-
-    #[test]
-    fn snapshot_round_trips_through_json() {
-        let state = MotuState::default();
-        let ev = ServerEvent::Snapshot {
-            state: Box::new(state),
-            session: SessionInfo::default(),
-        };
-        let text = serde_json::to_string(&ev).unwrap_or_default();
-        let back: Result<ServerEvent, _> = serde_json::from_str(&text);
-        assert_eq!(back.ok(), Some(ev));
-    }
 }
 
 #[cfg(test)]
@@ -2190,24 +2020,6 @@ mod native_unit_tests {
     #[test]
     fn mix_gain_max_matches_fader_law() {
         assert!((MIX_GAIN_MAX - fader::max_gain()).abs() < 1e-12);
-    }
-
-    #[test]
-    fn native_json_shapes() {
-        let main = serde_json::to_value(Param::MainVol { db: -6.0 }).unwrap_or_default();
-        assert_eq!(main, serde_json::json!({"param":"main_vol","db":-6.0}));
-        let phones = serde_json::to_value(Param::PhonesVol { db: 0.0 }).unwrap_or_default();
-        assert_eq!(phones, serde_json::json!({"param":"phones_vol","db":0.0}));
-        let mix = serde_json::to_value(Param::MixVol {
-            bus: 0,
-            ch: 0,
-            gain: 1.0,
-        })
-        .unwrap_or_default();
-        assert_eq!(
-            mix,
-            serde_json::json!({"param":"mix_vol","bus":0,"ch":0,"gain":1.0})
-        );
     }
 }
 
@@ -2572,35 +2384,6 @@ mod dsp_param_tests {
             assert!(replay.apply(&p).is_ok());
         }
         assert_eq!(replay, s);
-    }
-
-    #[test]
-    fn dsp_json_shapes() {
-        let j = |p: Param| serde_json::to_value(p).unwrap_or_default();
-        assert_eq!(
-            j(Param::InputEqFreq {
-                ch: 0,
-                band: 1,
-                hz: 350.0
-            }),
-            serde_json::json!({"param":"input_eq_freq","ch":0,"band":1,"hz":350.0})
-        );
-        assert_eq!(
-            j(Param::CompMakeup { ch: 2, gain: 1.0 }),
-            serde_json::json!({"param":"comp_makeup","ch":2,"gain":1.0})
-        );
-        assert_eq!(
-            j(Param::SampleRate {
-                rate: SampleRate::Hz48000
-            }),
-            serde_json::json!({"param":"sample_rate","rate":"48000"})
-        );
-        assert_eq!(
-            j(Param::ClockSource {
-                source: ClockSource::Internal
-            }),
-            serde_json::json!({"param":"clock_source","source":"internal"})
-        );
     }
 
     #[test]

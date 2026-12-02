@@ -32,12 +32,12 @@ const PARAM_NAMES: Record<Param['param'], true> = {
 };
 const EVENT_NAMES: Record<ServerEvent['event'], true> = {
   snapshot: true, changed: true, status: true, session: true, presets: true, labels: true,
-  meters: true, meter_raw: true, patch: true, measure: true, power: true, speaker_plug: true,
+  meters: true, meter_raw: true, patch: true, power: true, speaker_plug: true,
   speaker_plug_result: true, osc_settings: true, notice: true, error: true,
 };
 
 /** Events the store consumes before the reducer (store.svelte.ts `handle`). */
-const STORE_ONLY: ReadonlySet<ServerEvent['event']> = new Set(['meter_raw', 'patch', 'measure']);
+const STORE_ONLY: ReadonlySet<ServerEvent['event']> = new Set(['meter_raw', 'patch']);
 
 const label = { name: 'Vocal', color: '#06B6D4' };
 const plugBase = {
@@ -58,8 +58,6 @@ const TYPED_COMMANDS: Command[] = [
   { cmd: 'import_preset', name: 'Imported', text: '{}' },
   { cmd: 'list_presets' },
   { cmd: 'set_label', ch: 0, label },
-  { cmd: 'measure_start' },
-  { cmd: 'measure_stop' },
   { cmd: 'power', channel: 'main', on: false },
   { cmd: 'set_speaker_plug', settings: plugIn },
   { cmd: 'test_speaker_plug', on: true },
@@ -87,7 +85,6 @@ const TYPED_EVENTS: ServerEvent[] = [
   { event: 'meters', levels: [0, 0.25, 0.5, 1] },
   { event: 'meter_raw', raw: [0, 64, 255] },
   { event: 'patch', sources: [0, 1, 2] },
-  { event: 'measure', state: 'idle', source: [2, 3] },
   { event: 'power', main: { on: true, fading: 'out', plug: 'on', return_db: -18 }, phones: { on: false, fading: null, plug: null, return_db: -70 } },
   {
     event: 'speaker_plug', settings: plug, state: 'off',
