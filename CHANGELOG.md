@@ -12,6 +12,12 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Removed
+- `POST /api/update/install`, an alias of `POST /api/update` (listed in ARCHITECTURE) that no
+  client used (the web UI, the deploy scripts and the tests all call `POST /api/update`).
+  A script that still calls the alias gets an error and installs nothing; use
+  `POST /api/update` (same body, same `x-cuemix-update` header).
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
