@@ -185,11 +185,6 @@ pub fn router(engine: EngineHandle, cfg: WebConfig) -> Router {
                 .layer(DefaultBodyLimit::max(super::update::MAX_BODY_BYTES)),
         )
         .route(
-            "/api/update/install",
-            post(super::update::install)
-                .layer(DefaultBodyLimit::max(super::update::MAX_BODY_BYTES)),
-        )
-        .route(
             "/api/update/prefs",
             put(super::update::put_prefs)
                 .layer(DefaultBodyLimit::max(super::update::MAX_BODY_BYTES)),
