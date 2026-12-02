@@ -21,6 +21,10 @@ updates:
         versions: [">= 8.8"]
       - dependency-name: rust-embed-utils
         versions: [">= 8.8"]
+      # Same version as axum's own tokio-tungstenite (0.29 for axum 0.8), so tungstenite and its
+      # rand/sha1 stack are built once. Bump together with axum (Cargo.toml).
+      - dependency-name: tokio-tungstenite
+        versions: [">= 0.30"]
 
   - package-ecosystem: npm
     directory: "/frontend"
