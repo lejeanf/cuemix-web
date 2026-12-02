@@ -23,7 +23,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -608,7 +608,8 @@ async fn http_get_inner(url: &str, creds: Option<auth::Credentials<'_>>) -> Resu
         return Err("HTTP 401 (the plug needs a user name and password)".into());
     };
     let challenges = auth::parse_challenges(www_authenticate(&head).iter().map(String::as_str));
-    let header = auth::authorization(&challenges, &creds, &t.path, &auth::new_cnonce())
+    let cnonce = auth::new_cnonce().map_err(|e| format!("HTTP 401: {e}"))?;
+    let header = auth::authorization(&challenges, &creds, &t.path, &cnonce)
         .map_err(|e| format!("HTTP 401: {e}"))?;
     match request_once(&t, Some(&header)).await? {
         (401, _) => Err("HTTP 401 (wrong user name or password)".into()),
@@ -726,21 +727,12 @@ impl PlugTransport for HttpPlug {
 
 /// Saved settings (`speaker-plug.json`); `None` when the file does not exist.
 pub async fn load_settings(path: &Path) -> Result<Option<SpeakerPlugSettings>> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .with_context(|| format!("invalid {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-    }
+    crate::presets::read_json(path).await
 }
 
 pub async fn save_settings(path: &Path, settings: &SpeakerPlugSettings) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
     // It may hold the plug's password: readable by the service user only.
-    crate::presets::write_atomic_private(path, &serde_json::to_vec_pretty(settings)?).await
+    crate::presets::write_json(path, settings, true).await
 }
 
 #[cfg(test)]

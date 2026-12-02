@@ -26,6 +26,17 @@ need attention. Preset files carry `schema_version`; see
   `wait_until` for the engine and the OSC bridge, and the copied test helpers (scratch
   directories, OSC sockets, raw HTTP requests, fake plug servers) shared. No behaviour change
   (`docs/SIMPLIFICATION-REVIEW.md`, PR 1).
+- Internal: one JSON load/save helper for `osc.json`, `speaker-plug.json` (still `0600`),
+  `power.json` and `labels.json`; shorter engine request and preset-list code; one guard for
+  both update writes (same checks, same order); the forwarded-header parsing and the
+  body control-character check shared. Hardware constants in the MOTU property map now come
+  from `state.rs`, so they cannot drift. No behaviour change
+  (`docs/SIMPLIFICATION-REVIEW.md`, PR 2).
+
+### Security
+- The speaker plug's Digest client nonce now comes from the operating system's random source
+  (`getrandom`, already used for the admin token) instead of hashed clock and hash-seed
+  entropy.
 
 ## [0.9.0] - 2026-11-28
 
