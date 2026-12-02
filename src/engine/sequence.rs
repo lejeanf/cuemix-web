@@ -894,6 +894,7 @@ mod tests {
     use super::super::{start_with, DeviceEvent, DeviceLink, EngineConfig, EngineHandle, Envelope};
     use super::*;
     use crate::plug::{PlugFuture, PlugKind};
+    use crate::presets::test_dir;
     use crate::state::Topology;
     use std::sync::Mutex;
     use tokio::sync::broadcast;
@@ -985,14 +986,6 @@ mod tests {
         fake: Arc<FakePlug>,
     }
 
-    fn tmp(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        std::env::temp_dir().join(format!("cuemix-power-{tag}-{}-{nanos}", std::process::id()))
-    }
-
     async fn rig_in(
         dir: PathBuf,
         settings: Option<SpeakerPlugSettings>,
@@ -1005,7 +998,7 @@ mod tests {
 
     /// An engine whose MOTU link is not up (demo mode).
     async fn rig_offline(tag: &str, settings: Option<SpeakerPlugSettings>) -> Rig {
-        rig_raw(tmp(tag), settings, FakePlug::new()).await
+        rig_raw(test_dir("power", tag), settings, FakePlug::new()).await
     }
 
     async fn rig_raw(
@@ -1029,7 +1022,7 @@ mod tests {
     }
 
     async fn rig(tag: &str, settings: Option<SpeakerPlugSettings>) -> Rig {
-        rig_in(tmp(tag), settings, FakePlug::new()).await
+        rig_in(test_dir("power", tag), settings, FakePlug::new()).await
     }
 
     impl Rig {
@@ -1446,7 +1439,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_remembered_level_survives_a_restart() {
-        let dir = tmp("restart");
+        let dir = test_dir("power", "restart");
         let mut r = rig_in(dir.clone(), None, FakePlug::new()).await;
         r.set_main(-14.0).await;
         r.power(PowerChannel::Main, false).await;
@@ -1850,7 +1843,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn config_settings_are_the_defaults_and_the_file_overrides_them() {
-        let dir = tmp("cfg-plug");
+        let dir = test_dir("power", "cfg-plug");
         let mut from_config = plug_settings();
         from_config.host = "config.example".into();
         let r = rig_in(dir.clone(), Some(from_config.clone()), FakePlug::new()).await;
@@ -1871,7 +1864,7 @@ mod tests {
         ));
         // An invalid saved file would be dropped (plug off), not trusted.
         r.cleanup().await;
-        let bad = tmp("cfg-bad");
+        let bad = test_dir("power", "cfg-bad");
         let mut broken = plug_settings();
         broken.host = "bad host".into();
         plug::save_settings(&bad.join("speaker-plug.json"), &broken)
@@ -2400,7 +2393,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_unreadable_plug_file_disables_the_plug() {
-        let dir = tmp("bad-file");
+        let dir = test_dir("power", "bad-file");
         tokio::fs::create_dir_all(&dir).await.unwrap();
         tokio::fs::write(dir.join("speaker-plug.json"), "{ not json")
             .await

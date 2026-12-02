@@ -18,10 +18,6 @@ use thiserror::Error;
 
 /// Scale factor of the signed `8.24` fixed-point format (`2^24`).
 pub const FIXED_8_24_SCALE: f64 = 16_777_216.0;
-/// Smallest representable `8.24` value.
-pub const FIXED_8_24_MIN: f64 = -128.0;
-/// Largest representable `8.24` value (`(2^31 - 1) / 2^24`).
-pub const FIXED_8_24_MAX: f64 = i32::MAX as f64 / FIXED_8_24_SCALE;
 /// Header length: `prop_id` + `index`.
 pub const HEADER_LEN: usize = 4;
 /// Size of the payload length field that written frames carry after the header.
