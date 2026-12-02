@@ -12,6 +12,12 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Security
+- Proxmox setup: the in-container install builds from `main` (unsigned) only when the
+  repository has no release yet (GitHub answers 404). Before, any failed release lookup,
+  such as a GitHub API rate limit or a network error, silently fell back to that source
+  build; now it stops with an explanation, so retrying later installs the signed release.
+
 ## [0.9.0] - 2026-11-28
 
 ### Added
