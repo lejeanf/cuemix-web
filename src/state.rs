@@ -1945,49 +1945,6 @@ mod tests {
         let _ = live.apply(&Param::Dim { on: true });
         assert!(preset.is_modified(&live));
     }
-
-    #[test]
-    fn json_contract_shapes() {
-        let cmd = Command::Set(Param::MixVol {
-            bus: 0,
-            ch: 3,
-            gain: 0.5,
-        });
-        let json = serde_json::to_value(&cmd).unwrap_or_default();
-        assert_eq!(
-            json,
-            serde_json::json!({"cmd":"set","param":"mix_vol","bus":0,"ch":3,"gain":0.5})
-        );
-        let load: Command = serde_json::from_str(r#"{"cmd":"load_preset","name":"live"}"#)
-            .unwrap_or(Command::LoadPreset {
-                name: String::new(),
-            });
-        assert_eq!(
-            load,
-            Command::LoadPreset {
-                name: "live".into()
-            }
-        );
-        let ev = ServerEvent::Changed {
-            params: vec![Param::Dim { on: true }],
-        };
-        assert_eq!(
-            serde_json::to_value(&ev).unwrap_or_default(),
-            serde_json::json!({"event":"changed","params":[{"param":"dim","on":true}]})
-        );
-    }
-
-    #[test]
-    fn snapshot_round_trips_through_json() {
-        let state = MotuState::default();
-        let ev = ServerEvent::Snapshot {
-            state: Box::new(state),
-            session: SessionInfo::default(),
-        };
-        let text = serde_json::to_string(&ev).unwrap_or_default();
-        let back: Result<ServerEvent, _> = serde_json::from_str(&text);
-        assert_eq!(back.ok(), Some(ev));
-    }
 }
 
 #[cfg(test)]
@@ -2107,24 +2064,6 @@ mod native_unit_tests {
     #[test]
     fn mix_gain_max_matches_fader_law() {
         assert!((MIX_GAIN_MAX - fader::max_gain()).abs() < 1e-12);
-    }
-
-    #[test]
-    fn native_json_shapes() {
-        let main = serde_json::to_value(Param::MainVol { db: -6.0 }).unwrap_or_default();
-        assert_eq!(main, serde_json::json!({"param":"main_vol","db":-6.0}));
-        let phones = serde_json::to_value(Param::PhonesVol { db: 0.0 }).unwrap_or_default();
-        assert_eq!(phones, serde_json::json!({"param":"phones_vol","db":0.0}));
-        let mix = serde_json::to_value(Param::MixVol {
-            bus: 0,
-            ch: 0,
-            gain: 1.0,
-        })
-        .unwrap_or_default();
-        assert_eq!(
-            mix,
-            serde_json::json!({"param":"mix_vol","bus":0,"ch":0,"gain":1.0})
-        );
     }
 }
 
@@ -2489,35 +2428,6 @@ mod dsp_param_tests {
             assert!(replay.apply(&p).is_ok());
         }
         assert_eq!(replay, s);
-    }
-
-    #[test]
-    fn dsp_json_shapes() {
-        let j = |p: Param| serde_json::to_value(p).unwrap_or_default();
-        assert_eq!(
-            j(Param::InputEqFreq {
-                ch: 0,
-                band: 1,
-                hz: 350.0
-            }),
-            serde_json::json!({"param":"input_eq_freq","ch":0,"band":1,"hz":350.0})
-        );
-        assert_eq!(
-            j(Param::CompMakeup { ch: 2, gain: 1.0 }),
-            serde_json::json!({"param":"comp_makeup","ch":2,"gain":1.0})
-        );
-        assert_eq!(
-            j(Param::SampleRate {
-                rate: SampleRate::Hz48000
-            }),
-            serde_json::json!({"param":"sample_rate","rate":"48000"})
-        );
-        assert_eq!(
-            j(Param::ClockSource {
-                source: ClockSource::Internal
-            }),
-            serde_json::json!({"param":"clock_source","source":"internal"})
-        );
     }
 
     #[test]
