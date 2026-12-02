@@ -537,12 +537,6 @@
       }
     },
     {
-      "cmd": "measure_start"
-    },
-    {
-      "cmd": "measure_stop"
-    },
-    {
       "channel": "main",
       "cmd": "power",
       "on": false
@@ -1198,14 +1192,6 @@
         1,
         2
       ]
-    },
-    {
-      "event": "measure",
-      "source": [
-        2,
-        3
-      ],
-      "state": "idle"
     },
     {
       "event": "power",

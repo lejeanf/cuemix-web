@@ -227,8 +227,6 @@ export type Command =
   | { cmd: 'rename_preset'; name: string; to: string }
   | { cmd: 'set_preset_in_simple'; name: string; show: boolean }
   | { cmd: 'set_label'; ch: number; label: ChannelLabel | null }
-  | { cmd: 'measure_start' }
-  | { cmd: 'measure_stop' }
   | { cmd: 'power'; channel: PowerChannel; on: boolean }
   /** While off: the level the next On fades back to (whole dB; the minimum clears it). */
   | { cmd: 'set_return_level'; channel: PowerChannel; db: number }
@@ -248,7 +246,6 @@ export type ServerEvent =
   | { event: 'meters'; levels: number[] }
   /** Raw meter frame from the MOTU (prop 6000), for the meter probe. */
   | { event: 'meter_raw'; raw: number[] }
-  | ({ event: 'measure' } & MeasureInfo)
   /** Output patch (prop 5010, read-only): index = destination, value = source point. Empty = unknown. */
   | { event: 'patch'; sources: number[] }
   | { event: 'error'; message: string }
@@ -316,18 +313,6 @@ export interface PlugResult {
   on: boolean;
   ok: boolean;
   message: string;
-}
-
-/** Room measurement (noise played by an MPD server, see docs). `unavailable` = not configured. */
-export type MeasureState = 'unavailable' | 'idle' | 'starting' | 'quiet' | 'playing' | 'restoring' | 'error';
-
-export interface MeasureInfo {
-  state: MeasureState;
-  /** 0-based mixer inputs that carry the noise. */
-  source: number[];
-  message?: string;
-  /** RFC 3339: when the server's watchdog ends the test. */
-  until?: string;
 }
 
 // --------------------------------------------------------------- limits ---
