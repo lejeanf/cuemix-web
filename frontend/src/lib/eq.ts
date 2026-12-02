@@ -12,12 +12,6 @@ export const EQ_RANGE_DB = 24;
 
 export type Biquad = [b0: number, b1: number, b2: number, a0: number, a1: number, a2: number];
 
-/** Bandwidth in octaves → Q (RBJ). */
-export function bwToQ(octaves: number): number {
-  const p = 2 ** Math.max(octaves, 0.01);
-  return Math.sqrt(p) / (p - 1);
-}
-
 export function peakingBiquad(f0: number, gainDb: number, q: number, fs = EQ_FS): Biquad {
   const A = 10 ** (gainDb / 40);
   const w0 = (2 * Math.PI * f0) / fs;
