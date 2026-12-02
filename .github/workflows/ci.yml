@@ -100,9 +100,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Syntax check
-        run: for f in deploy/*.sh; do bash -n "$f"; done
+        run: for f in deploy/*.sh scripts/*.sh; do bash -n "$f"; done
       - name: shellcheck (preinstalled on ubuntu-latest)
-        run: shellcheck --version && shellcheck -x deploy/*.sh
+        run: shellcheck --version && shellcheck -x deploy/*.sh scripts/*.sh
+      - name: One version everywhere
+        # A merge that changes the version tags and releases it (release-tag.yml): an
+        # incomplete bump must fail here, before the merge.
+        run: scripts/check-version.sh
       - name: One release signing key everywhere
         # The updater pins the public key of deploy/minisign.pub; the release job checks every
         # signature against that file.
