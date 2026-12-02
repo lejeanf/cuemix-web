@@ -75,7 +75,7 @@ changements venant du matériel sont appliqués et diffusés, **jamais renvoyés
 | `src/web/server.rs` | Axum : `/ws`, `/api/health` (`api`), SPA embarquée, `X-Forwarded-For` | ✅ |
 | `src/web/api.rs` | HTTP court `GET /api/v1/summary`, `POST /api/v1/command` (contrôles, widgets, Raccourcis ; même règle `Origin` que `/ws`) | ✅ |
 | `src/web/admin.rs` | Jeton admin facultatif (`[web] admin_token = "auto"`) : création du fichier (0600, 32 octets aléatoires), lien d'appairage (fragment `#pair=`), `GET /api/admin`, `POST /api/admin/pair` (cookie `HttpOnly`, `SameSite=Strict`), `POST /api/admin/unpair` ; `is_admin` (cookie ou `Authorization: Bearer`, comparaison en temps constant) | ✅ |
-| `src/web/update.rs` | `GET /api/update` (statut du timer root, liste des versions, `version_pinning`, `show_prerelease`), `POST /api/update` (alias `/api/update/install`) : corps facultatif `{"version":"vX.Y.Z"}` validé (syntaxe **et** présence dans la liste du statut), écrit dans le fichier de demande de façon atomique ; `PUT /api/update/prefs` (`update-prefs.json`) ; en-tête `x-cuemix-update` exigé en écriture | ✅ |
+| `src/web/update.rs` | `GET /api/update` (statut du timer root, liste des versions, `version_pinning`, `show_prerelease`), `POST /api/update` (l'alias `/api/update/install`, jamais appelé, est retiré en 0.9.x) : corps facultatif `{"version":"vX.Y.Z"}` validé (syntaxe **et** présence dans la liste du statut), écrit dans le fichier de demande de façon atomique ; `PUT /api/update/prefs` (`update-prefs.json`) ; en-tête `x-cuemix-update` exigé en écriture | ✅ |
 | `src/zeroconf.rs` | Annonce mDNS `http://<mdns_hostname>.local:<port>` | ✅ |
 | `tests/` | Mock MOTU + intégration `mock_motu`, `motu_client`, `osc_bridge`, `web_server`, `speaker_plug` (séquence complète contre une vraie prise HTTP sur 127.0.0.1), `osc_settings` (changement de réglages OSC en direct sur de vrais sockets UDP) | ✅ |
 
@@ -322,7 +322,7 @@ service).
 Échange : la première requête part **sans** identifiants. Sur `401` et seulement si un mot de passe
 est enregistré, la même requête est renvoyée une fois, sur une nouvelle connexion (`Connection: close`),
 avec `Authorization` calculé d'après `WWW-Authenticate` : Digest RFC 7616 (`SHA-256` préféré, `MD5`,
-variantes `-sess`, `qop=auth` ou sans `qop`, `opaque` renvoyé, `nc=00000001`, `cnonce` aléatoire) ;
+variantes `-sess`, `qop=auth` ou sans `qop`, `opaque` renvoyé, `nc=00000001`, `cnonce` aléatoire : 128 bits du générateur du système, `getrandom`) ;
 pour un Shelly Gen2+ : `HA1 = SHA256(admin:realm:pass)`, `HA2 = SHA256(GET:uri)`,
 `response = SHA256(HA1:nonce:nc:cnonce:auth:HA2)`. Basic (RFC 7617) seulement pour `shelly_gen1`,
 `tasmota` et `custom` (un `shelly_rpc` qui demande Basic est refusé). `auth-int`, `SHA-512-256` et
@@ -395,26 +395,11 @@ relire le diff. Le futur client iOS peut s'appuyer sur le même fichier.
 
 ### 3.6 Table OSC (UDP `:8000`, indices **1-based**)
 
-| Adresse | Arg. | `Param` (conversion) |
-|---|---|---|
-| `/mix/{bus}/ch/{ch}/vol` | float `0..1` | `mix_vol` (`gain = (p/0.75)^K`, 0.75 = 0 dB) |
-| `/mix/{bus}/ch/{ch}/pan` | float `-1..1` | `mix_pan` |
-| `/mix/{bus}/ch/{ch}/mute` · `/solo` | int/float/bool | `mix_mute` · `mix_solo` |
-| `/mix/main/vol` | float `0..1` | `main_vol` (trim : 1.0 = 0 dB, 0 = −100 dB) |
-| `/mix/main/power` · `/controlroom/phones/power` | int/float/bool | `Command::Power` (fondu serveur, D29) ; feedback : int `0/1` = **où va** le canal (démarre à 1 dès qu'un fondu d'allumage commence, à 0 dès qu'un fondu d'extinction commence) |
-| `/preamp/{ch}/gain` | float dB `0..74` | `preamp_gain` |
-| `/preamp/{ch}/48v` · `/pad` · `/phase` | int | `phantom` · `pad` · `phase` |
-| `/eq/{ch}/band/{b}/mode` · `/bypass` · `/freq` · `/gain` · `/bw` | int / float | `input_eq_*` (`ch` 1–8, `b` 1–4 ; Hz, dB, Q) |
-| `/output/{n}/eq/band/{b}/mode` · `/bypass` · `/freq` · `/gain` · `/bw` | int / float | `output_eq_*` (`n` 1–12, `b` 1–3) |
-| `/comp/{ch}/bypass` · `/threshold` · `/attack` · `/release` · `/ratio` · `/makeup` | int / float | `comp_*` (dB, ms, `n:1`, make-up linéaire) |
-| `/gate/{ch}/bypass` · `/threshold` · `/attack` · `/release` | int / float | `gate_*` (`ch` 1–2) |
-| `/reverb/decay` · `/damping` · `/predelay` · `/width` · `/preset` | float / int | `reverb_*` (unités natives 0–100, ms, n° brut) |
-| `/clock/rate` · `/clock/source` | int Hz · string | `sample_rate` · `clock_source` (`internal`/`spdif`/`optical`) |
-| `/routing/in/{in}/out/{out}` | int | `route` |
-| `/controlroom/dim` · `/mono` · `/ab` · `/talkback` | int | `dim` · `mono` · `speaker_b` · `talkback` |
-| `/controlroom/phones/vol` | float `0..1` | `phones_vol` (trim) — extension à HANDOFF §3.1 |
-| `/output/{n}/trim` | float `0..1` | `output_trim` (sortie analogique `n`, 1–10) — onglet Output |
-| `/preset/load` | string | `Command::LoadPreset` |
+La table des adresses (arguments, `Param` et conversions) est tenue à un seul endroit :
+[README, *OSC quick reference*](../README.md#osc-quick-reference). Les adresses sont celles de
+HANDOFF §3.1, plus `/controlroom/phones/vol`, `/output/{n}/trim`, les adresses DSP / réverbération /
+horloge, `/mix/main/power` · `/controlroom/phones/power` (`Command::Power`, D29) et `/sync`.
+Source de vérité côté code : `src/osc/address.rs` (`parse` et `feedback`, testés aller-retour).
 
 Pont OSC : un pair est enregistré (TTL 10 min, 64 max, **8 nouveaux / 10 s**) dès qu'un message
 est accepté, et reçoit un **dump complet** — dumps limités à **1 / s au total** (anti-amplification
@@ -512,14 +497,16 @@ Trois acteurs, chacun avec ses droits :
   compromis pour exécuter du code sur la machine de build. Aucun paquet du lock n'en a besoin
   (seul `fsevents`, optionnel et macOS uniquement, en déclare un).
 * `.cargo/config.toml` : résolution compatible MSRV 1.85 (`cargo update` choisit des versions compatibles).
-* `ci.yml` : frontend → rust (fmt, clippy `-D warnings`, tests) · msrv · shell (shellcheck) · gitleaks + RFC1918.
+* `ci.yml` : frontend → rust (matrice : stable = fmt, clippy `-D warnings`, tests ; 1.85 = `cargo check`) · shell (shellcheck, `deploy/*.sh` et `deploy/lib/*.sh`) · gitleaks + RFC1918.
+* `deploy/lib/common.sh` : journalisation, `run` (mode `--dry-run`), nettoyage du répertoire de travail, `install_if_changed` et liste des unités de mise à jour, partagés par `linux-setup.sh` et `proxmox-setup.sh` (exécutés depuis un clone du dépôt). `cuemix-update.sh` reste autonome : il est copié seul sur la machine.
 * `security.yml` : `cargo audit` · `npm audit` · dependency-review (PR) · CodeQL ; actions épinglées par SHA de commit.
 * `release.yml` : musl x86_64/aarch64/armv7 (`cargo-zigbuild`), `.deb`, GitHub Release, image
   `ghcr.io` amd64/arm64 (distroless `nonroot`). Depuis 0.7.2 : `permissions: {}` par défaut, les jobs qui
   exécutent du code tiers (npm, scripts de build des crates) n'ont que `contents: read` ; seul `publish` a
   `contents: write` et seul `docker` a `packages: write` ; `persist-credentials: false` partout (le jeton ne reste
   pas dans `.git/config`) ; aucun cache (npm, `rust-cache`, Docker `gha`) dans les builds de release ; `deploy/min-version`
-  est publié avec la release et doit être ≤ au tag. Toutes les actions, y compris celles de GitHub, sont
+  est publié avec la release (la copie signée par le job `sign`) et doit être ≤ au tag ; l'image Docker
+  reprend le binaire des archives de la release. Toutes les actions, y compris celles de GitHub, sont
   épinglées par SHA de commit ; l'archive de gitleaks est vérifiée par sha256 ; l'image de base Docker est
   épinglée par digest ; un lancement manuel (`workflow_dispatch`) sur une branche construit sans rien publier.
 * Release en une PR (D35, `docs/RELEASING.md`) : `scripts/bump-version.sh X.Y.Z` met la version dans `Cargo.toml`,
@@ -592,8 +579,12 @@ Trois acteurs, chacun avec ses droits :
 * **Prise enceintes** : le serveur reçoit une adresse à contacter, donc il est borné — `http://` en GET
   uniquement, sans redirection ni identifiants, délai court, réponse lue sur 8 KiB au plus, et toute
   adresse résolue doit être privée, lien-local ou de bouclage (à l'enregistrement **et** à chaque envoi,
-  sur l'adresse vérifiée). Un seul test manuel à la fois. Les prises à mot de passe ne sont pas gérées.
-* **Pas d'authentification** : n'exposer que sur un LAN de confiance ou derrière un proxy authentifiant.
+  sur l'adresse vérifiée). Un seul test manuel à la fois. Identifiants facultatifs (0.9.0) : envoyés
+  seulement après un défi `401` (Digest RFC 7616, Basic pour Shelly Gen1 / Tasmota / URL perso), jamais
+  après une redirection ; mot de passe en écriture seule (`speaker-plug.json` en 0600).
+* **Accès** : pas de comptes ; le jeton admin facultatif (D33, ci-dessus) réserve installations, prise et
+  OSC aux appareils appairés. Sinon, n'exposer que sur un LAN de confiance ou derrière un proxy
+  authentifiant.
 * Fichiers locaux git-ignorés : `config.toml`, `*.local.toml`, `deploy/*.env`, `.env`, `*.pem`,
   `*.key`, `data/labels.json`, `data/power.json`, `data/speaker-plug.json`, `data/osc.json`, `data/update-prefs.json`, `data/presets/*.json`, `.claude/`.
 * `.gitleaks.toml` : règles par défaut + RFC1918 ; exemples en `192.0.2.x`/`127.0.0.1`/`169.254.x.x`.

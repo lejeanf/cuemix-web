@@ -1,5 +1,8 @@
 //! OSC bridge over real UDP on loopback.
 
+mod support;
+use support::osc::{collect, msg, send, sock, tmp};
+
 use cuemix_web::motu::fader::pos_to_gain;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -19,16 +22,8 @@ struct Rig {
     _link: engine::DeviceLink,
 }
 
-fn tmp(tag: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!("cuemix-osc-{tag}-{}-{nanos}", std::process::id()))
-}
-
 async fn rig(tag: &str, targets: Vec<SocketAddr>) -> Rig {
-    let dir = tmp(tag);
+    let dir = tmp("osc", tag);
     let (engine, link, _task) =
         engine::start(EngineConfig::for_dir(Topology::default(), &dir)).await;
     let bridge = OscBridge::bind("127.0.0.1:0".parse().unwrap(), targets)
@@ -44,41 +39,6 @@ async fn rig(tag: &str, targets: Vec<SocketAddr>) -> Rig {
         _dir: dir,
         _link: link,
     }
-}
-
-async fn sock() -> UdpSocket {
-    UdpSocket::bind("127.0.0.1:0").await.unwrap()
-}
-
-fn msg(addr: &str, arg: OscType) -> OscMessage {
-    OscMessage {
-        addr: addr.into(),
-        args: vec![arg],
-    }
-}
-
-async fn send(s: &UdpSocket, to: SocketAddr, m: OscMessage) {
-    let bytes = rosc::encoder::encode(&OscPacket::Message(m)).unwrap();
-    s.send_to(&bytes, to).await.unwrap();
-}
-
-fn flatten(p: OscPacket, out: &mut Vec<OscMessage>) {
-    match p {
-        OscPacket::Message(m) => out.push(m),
-        OscPacket::Bundle(b) => b.content.into_iter().for_each(|p| flatten(p, out)),
-    }
-}
-
-/// Receive everything until the socket has been quiet for `quiet`.
-async fn collect(s: &UdpSocket, quiet: Duration) -> Vec<OscMessage> {
-    let mut out = Vec::new();
-    let mut buf = vec![0u8; 65536];
-    while let Ok(Ok(n)) = tokio::time::timeout(quiet, s.recv(&mut buf)).await {
-        if let Ok((_, p)) = rosc::decoder::decode_udp(&buf[..n]) {
-            flatten(p, &mut out);
-        }
-    }
-    out
 }
 
 fn float_of(m: &OscMessage) -> f32 {
@@ -250,11 +210,7 @@ async fn g_new_peer_gets_full_dump() {
     let c = sock().await;
     send(&c, r.bridge, msg("/controlroom/dim", OscType::Int(0))).await;
     let got = collect(&c, Q).await;
-    let expected = cuemix_web::state::MotuState::default()
-        .all_params()
-        .iter()
-        .filter(|p| cuemix_web::osc::address::feedback(p).is_some())
-        .count();
+    let expected = cuemix_web::state::MotuState::default().all_params().len();
     assert!(got.len() >= expected, "{} < {expected}", got.len());
     assert!(got.iter().any(|m| m.addr == "/controlroom/dim"));
     assert!(got.iter().any(|m| m.addr == "/mix/main/vol"));
@@ -295,11 +251,7 @@ async fn i_sync_requests_dump() {
         args: vec![],
     };
     send(&c, r.bridge, sync.clone()).await;
-    let expected = cuemix_web::state::MotuState::default()
-        .all_params()
-        .iter()
-        .filter(|p| cuemix_web::osc::address::feedback(p).is_some())
-        .count();
+    let expected = cuemix_web::state::MotuState::default().all_params().len();
     assert!(collect(&c, Q).await.len() >= expected);
     // Known peer: another /sync after the window yields another dump.
     tokio::time::sleep(Duration::from_millis(1100)).await;

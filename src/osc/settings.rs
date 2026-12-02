@@ -14,7 +14,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::bridge::OscBridge;
@@ -301,21 +301,12 @@ fn parse_target(raw: &str) -> Result<TargetSpec, String> {
 
 /// Saved settings (`osc.json`); `None` when the file does not exist.
 pub async fn load(path: &Path) -> Result<Option<OscSettings>> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .with_context(|| format!("invalid {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-    }
+    crate::presets::read_json(path).await
 }
 
 /// Atomic write (temporary file, then rename).
 pub async fn save(path: &Path, settings: &OscSettings) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    crate::presets::write_atomic(path, &serde_json::to_vec_pretty(settings)?).await
+    crate::presets::write_json(path, settings, false).await
 }
 
 /// The bridge to run at startup and what the engine reports about it.
@@ -374,6 +365,7 @@ pub async fn start_bridge(file: &Path, net: &Network) -> Result<Startup> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::presets::test_dir;
     use std::net::Ipv4Addr;
 
     fn s(listen: &str, targets: &[&str]) -> OscSettings {
@@ -578,7 +570,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_keeps_listen_and_literals_when_a_name_does_not_resolve() {
-        let dir = tmp("lenient");
+        let dir = test_dir("oscset", "lenient");
         let file = dir.join("osc.json");
         let net = Network {
             osc_listen: "127.0.0.1:0".parse().unwrap(),
@@ -613,20 +605,9 @@ mod tests {
         assert_eq!(r.targets, vec!["127.0.0.1:9000".parse().unwrap()]);
     }
 
-    fn tmp(tag: &str) -> std::path::PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        std::env::temp_dir().join(format!(
-            "cuemix-oscset-{tag}-{}-{nanos}",
-            std::process::id()
-        ))
-    }
-
     #[tokio::test]
     async fn save_and_load_roundtrip_atomically() {
-        let dir = tmp("rt");
+        let dir = test_dir("oscset", "rt");
         let file = dir.join("osc.json");
         assert_eq!(load(&file).await.unwrap(), None);
         let v = s("127.0.0.1:9100", &["127.0.0.1:9000"]);
@@ -640,7 +621,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_prefers_saved_settings_and_falls_back_loudly() {
-        let dir = tmp("start");
+        let dir = test_dir("oscset", "start");
         let file = dir.join("osc.json");
         let net = Network {
             osc_listen: "127.0.0.1:0".parse().unwrap(),
