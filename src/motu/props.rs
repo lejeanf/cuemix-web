@@ -33,7 +33,7 @@
 
 use super::protocol::{Frame, ProtocolError, Value, ValueKind};
 use crate::state::{
-    dsp_limits, eq_band_mode_allowed, ClockSource, OpticalMode, Param, SampleRate,
+    self, dsp_limits, eq_band_mode_allowed, ClockSource, OpticalMode, Param, SampleRate,
     OUTPUT_EQ_UNUSED_SLOT,
 };
 
@@ -72,9 +72,9 @@ const fn entry(
 
 // Property ids used by the encoders/decoders below.
 const P_OUTPUT_TRIM: u16 = 5000;
-const P_INPUT_GAIN: u16 = 5001;
+pub(crate) const P_INPUT_GAIN: u16 = 5001;
 const P_INPUT_PHASE: u16 = 5002;
-const P_INPUT_PAD: u16 = 5003;
+pub(crate) const P_INPUT_PAD: u16 = 5003;
 const P_INPUT_48V: u16 = 5004;
 const P_MAIN_TRIM: u16 = 5011;
 const P_MONO: u16 = 5018;
@@ -105,11 +105,11 @@ const P_REVERB_WIDTH: u16 = 1033;
 const P_REVERB_PRESET: u16 = 1034;
 
 /// Input EQ bands per channel (channels = [`N_INPUTS`]).
-const N_IN_EQ_BANDS: u16 = 4;
+const N_IN_EQ_BANDS: u16 = state::INPUT_EQ_BANDS as u16;
 /// Outputs with an EQ.
-const N_OUT_EQ: u16 = 12;
+const N_OUT_EQ: u16 = state::OUTPUT_EQ_OUTPUTS as u16;
 /// Output EQ bands per output.
-const N_OUT_EQ_BANDS: u16 = 3;
+const N_OUT_EQ_BANDS: u16 = state::OUTPUT_EQ_BANDS as u16;
 /// Inputs with a compressor.
 const N_COMPS: u16 = 8;
 /// Inputs with a gate (the mic inputs).
@@ -122,7 +122,7 @@ const N_MICS: u16 = 2;
 /// Output trim indices of the headphone pair (left, right).
 const PHONES_L: u16 = 10;
 /// Analog line outputs with a trim, before the phones pair (indices 0..=9).
-const N_LINE_OUTPUTS: u16 = 10;
+const N_LINE_OUTPUTS: u16 = state::OUTPUT_TRIMS as u16;
 /// Prop 5000 index of each analog output in UI order (Main 1, Main 2,
 /// Line 3 … Line 10): the device indexes its DACs in hardware order, where
 /// Line 5-10 come first (CueMix 5 `LocalOutputs`).
@@ -140,11 +140,12 @@ fn output_from_trim_index(index: u16) -> Option<u16> {
 }
 const PHONES_R: u16 = 11;
 /// Mic input gain ceiling in dB (line inputs stop at 20 dB).
-const GAIN_MAX_DB: f64 = 74.0;
+const GAIN_MAX_DB: f64 = state::PREAMP_GAIN_MAX_DB;
 /// Line input gain ceiling in dB.
-const LINE_GAIN_MAX_DB: f64 = 20.0;
+const LINE_GAIN_MAX_DB: f64 = state::LINE_GAIN_MAX_DB;
 /// Output trim attenuation range: `0..=100` = `0..-100` dB.
-const TRIM_MAX: u8 = 100;
+// `-TRIM_MIN_DB` is a whole number in 0..=255: the cast is exact.
+const TRIM_MAX: u8 = -state::TRIM_MIN_DB as u8;
 
 use ValueKind::{Fixed as F, Str32 as S, I16 as W, U32 as L, U8 as B};
 
@@ -338,14 +339,6 @@ pub fn kind_of(prop_id: u16) -> Option<ValueKind> {
         .map(|e| e.kind)
 }
 
-fn bool_frame(prop_id: u16, index: u16, on: bool) -> Frame {
-    Frame {
-        prop_id,
-        index,
-        value: Value::U8(u8::from(on)),
-    }
-}
-
 fn require_finite(v: f64) -> Result<f64, ProtocolError> {
     if v.is_finite() {
         Ok(v)
@@ -379,20 +372,12 @@ pub fn encode(param: &Param) -> Result<Vec<Frame>, ProtocolError> {
             };
             let gain = require_finite(db)?.clamp(0.0, max).round();
             // Integer in 0..=74: the cast is exact.
-            vec![Frame {
-                prop_id: P_INPUT_GAIN,
-                index: ch,
-                value: Value::U8(gain as u8),
-            }]
+            frame(P_INPUT_GAIN, ch, Value::U8(gain as u8))
         }
-        Param::Phase { ch, on } if ch < N_INPUTS => vec![bool_frame(P_INPUT_PHASE, ch, on)],
-        Param::Pad { ch, on } if ch < N_MICS => vec![bool_frame(P_INPUT_PAD, ch, on)],
-        Param::Phantom { ch, on } if ch < N_MICS => vec![bool_frame(P_INPUT_48V, ch, on)],
-        Param::MainVol { db } => vec![Frame {
-            prop_id: P_MAIN_TRIM,
-            index: 0,
-            value: Value::U8(db_to_trim(db)?),
-        }],
+        Param::Phase { ch, on } if ch < N_INPUTS => frame(P_INPUT_PHASE, ch, Value::U8(on.into())),
+        Param::Pad { ch, on } if ch < N_MICS => frame(P_INPUT_PAD, ch, Value::U8(on.into())),
+        Param::Phantom { ch, on } if ch < N_MICS => frame(P_INPUT_48V, ch, Value::U8(on.into())),
+        Param::MainVol { db } => frame(P_MAIN_TRIM, 0, Value::U8(db_to_trim(db)?)),
         Param::PhonesVol { db } => {
             let trim = db_to_trim(db)?;
             [PHONES_L, PHONES_R]
@@ -413,14 +398,12 @@ pub fn encode(param: &Param) -> Result<Vec<Frame>, ProtocolError> {
             }],
             None => Vec::new(),
         },
-        Param::Mono { on } => vec![bool_frame(P_MONO, 0, on)],
-        Param::Talkback { on } => vec![bool_frame(P_TALKBACK_ENABLE, 0, on)],
+        Param::Mono { on } => frame(P_MONO, 0, Value::U8(on.into())),
+        Param::Talkback { on } => frame(P_TALKBACK_ENABLE, 0, Value::U8(on.into())),
         // Index 0 = optical input, 1 = output (CueMix 5 `kOpticalMode`).
-        Param::OpticalMode { output, mode } => vec![Frame {
-            prop_id: P_OPTICAL_MODE,
-            index: u16::from(output),
-            value: Value::U8(mode.code()),
-        }],
+        Param::OpticalMode { output, mode } => {
+            frame(P_OPTICAL_MODE, u16::from(output), Value::U8(mode.code()))
+        }
         // Input and output EQ are active (see `encode_eq_param`).
         Param::InputEqMode { .. }
         | Param::InputEqBypass { .. }

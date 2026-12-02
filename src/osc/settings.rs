@@ -14,7 +14,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::bridge::OscBridge;
@@ -301,21 +301,12 @@ fn parse_target(raw: &str) -> Result<TargetSpec, String> {
 
 /// Saved settings (`osc.json`); `None` when the file does not exist.
 pub async fn load(path: &Path) -> Result<Option<OscSettings>> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .with_context(|| format!("invalid {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-    }
+    crate::presets::read_json(path).await
 }
 
 /// Atomic write (temporary file, then rename).
 pub async fn save(path: &Path, settings: &OscSettings) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    crate::presets::write_atomic(path, &serde_json::to_vec_pretty(settings)?).await
+    crate::presets::write_json(path, settings, false).await
 }
 
 /// The bridge to run at startup and what the engine reports about it.

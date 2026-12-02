@@ -202,37 +202,46 @@ fn drop_v1_dsp(raw: &mut serde_json::Value) {
 
 /// Load `labels.json`; missing file = no labels.
 pub async fn load_labels(path: &Path) -> Result<Labels> {
+    let mut labels: Labels = read_json(path).await?.unwrap_or_default();
+    // The file is not more trusted than a client: an entry that would be refused
+    // when sent (control or bidi characters, a colour that is not #RRGGBB, which the
+    // UI puts in a style attribute) is dropped instead of being shown.
+    labels.channels.retain(|_, l| l.validate().is_ok());
+    Ok(labels)
+}
+
+pub async fn save_labels(path: &Path, labels: &Labels) -> Result<()> {
+    write_json(path, labels, false).await
+}
+
+/// Read a JSON data file; `None` when it does not exist.
+pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match tokio::fs::read_to_string(path).await {
-        Ok(text) => {
-            let mut labels: Labels = serde_json::from_str(&text)
-                .with_context(|| format!("invalid {}", path.display()))?;
-            // The file is not more trusted than a client: an entry that would be refused
-            // when sent (control or bidi characters, a colour that is not #RRGGBB, which the
-            // UI puts in a style attribute) is dropped instead of being shown.
-            labels.channels.retain(|_, l| l.validate().is_ok());
-            Ok(labels)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Labels::default()),
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .with_context(|| format!("invalid {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
     }
 }
 
-pub async fn save_labels(path: &Path, labels: &Labels) -> Result<()> {
+/// Pretty-printed JSON, written atomically after creating the parent directory; `private`
+/// files (a secret inside) are created `0600` on Unix (owner only), never readable by others,
+/// not even for a moment.
+pub(crate) async fn write_json<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+    private: bool,
+) -> Result<()> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    write_atomic(path, &serde_json::to_vec_pretty(labels)?).await
+    write_atomic_mode(path, &serde_json::to_vec_pretty(value)?, private).await
 }
 
 /// Write to `<path>.tmp` then rename, so a crash never leaves a half file.
 pub(crate) async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     write_atomic_mode(path, bytes, false).await
-}
-
-/// [`write_atomic`] for a file holding a secret: created `0600` on Unix (owner only), so it is
-/// never readable by others, not even for a moment.
-pub(crate) async fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_mode(path, bytes, true).await
 }
 
 async fn write_atomic_mode(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
