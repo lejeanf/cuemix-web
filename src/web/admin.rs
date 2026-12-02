@@ -113,7 +113,7 @@ pub async fn load_or_create(path: &Path) -> Result<(AdminToken, bool)> {
     }
     let mut bytes = [0u8; TOKEN_BYTES];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no system randomness: {e}"))?;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = crate::plug::auth::hex(&bytes);
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -212,13 +212,7 @@ fn behind_https(headers: &HeaderMap, cfg: &WebConfig) -> bool {
         && headers
             .get("x-forwarded-proto")
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|p| {
-                p.rsplit(',')
-                    .next()
-                    .unwrap_or(p)
-                    .trim()
-                    .eq_ignore_ascii_case("https")
-            })
+            .is_some_and(|p| super::server::last_value(p).eq_ignore_ascii_case("https"))
 }
 
 /// `POST /api/admin/pair` with `{"token":"…"}`: on a match, the cookie that pairs this device.
@@ -333,6 +327,24 @@ mod tests {
         ));
         // Off: everyone is admin.
         assert!(is_admin(&HeaderMap::new(), &WebConfig::default()));
+    }
+
+    #[test]
+    fn the_secure_cookie_follows_the_rightmost_forwarded_proto_only_when_trusted() {
+        let proto = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-proto", HeaderValue::from_str(v).unwrap());
+            h
+        };
+        let trusted = WebConfig {
+            trust_forwarded_headers: true,
+            ..WebConfig::default()
+        };
+        assert!(behind_https(&proto("https"), &trusted));
+        assert!(behind_https(&proto("http, HTTPS "), &trusted));
+        assert!(!behind_https(&proto("https, http"), &trusted));
+        assert!(!behind_https(&HeaderMap::new(), &trusted));
+        assert!(!behind_https(&proto("https"), &WebConfig::default()));
     }
 
     #[test]
