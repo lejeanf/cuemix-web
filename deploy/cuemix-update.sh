@@ -60,8 +60,9 @@ CHECK_GID=65534
 # Seconds to wait for another cuemix-update to finish (--wait-lock, used by --run-request).
 LOCK_WAIT=0
 # Capabilities this updater adds to the status file ("features"): the web UI only offers
-# what the root side can do. pin = --run-request installs the tag the request file holds.
-FEATURES='"pin"'
+# what the root side can do. pin = --run-request installs the tag the request file holds;
+# check = cuemix-update-check-request.path runs a check when the web UI asks for one.
+FEATURES='"pin","check"'
 # Release tag syntax accepted from the request file and listed in the status file.
 TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 # The request file is untrusted input (written by the unprivileged web service).

@@ -6,7 +6,7 @@
 
 # Hourly release check and installs requested from the web UI (deploy/systemd).
 # shellcheck disable=SC2034 # read by the sourcing script
-UPDATE_UNITS=(cuemix-update-check.service cuemix-update-check.timer cuemix-update-request.path cuemix-update-request.service)
+UPDATE_UNITS=(cuemix-update-check.service cuemix-update-check.timer cuemix-update-check-request.path cuemix-update-request.path cuemix-update-request.service)
 
 # ---------------------------------------------------------------------------
 # Logging (colors only on an interactive terminal, honours NO_COLOR)

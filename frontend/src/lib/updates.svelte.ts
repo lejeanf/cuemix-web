@@ -2,6 +2,7 @@
 // one fetch/install/progress logic (see update.ts for the pure parts).
 import { S } from './strings';
 import { apiUrl, installRequest, prefsRequest, type UpdateInfo } from './update';
+import { checkRequest, runCheck, type CheckResult } from './updateCheck';
 
 /** An install that was accepted and has not finished. */
 export interface Waiting {
@@ -29,6 +30,8 @@ class Updates {
   waiting = $state<Waiting | null>(null);
   /** The last fetch failed (and there is no earlier answer). */
   loadFailed = $state(false);
+  /** A "check for updates now" is running. */
+  checking = $state(false);
 
   private timer: ReturnType<typeof setTimeout> | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
@@ -93,6 +96,26 @@ class Updates {
       return S.update.requestFailed;
     } finally {
       this.requesting = false;
+    }
+  }
+
+  /** Asks the server for a release check now and waits for its answer (see updateCheck.ts). */
+  async checkNow(): Promise<CheckResult> {
+    if (this.checking) return { kind: 'error', message: S.update.checking };
+    this.checking = true;
+    try {
+      const { url, init } = checkRequest();
+      return await runCheck({
+        post: () => fetch(url, init),
+        refresh: async () => {
+          await this.refresh();
+          return this.loadFailed ? null : this.info;
+        },
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        now: () => Date.now(),
+      });
+    } finally {
+      this.checking = false;
     }
   }
 
