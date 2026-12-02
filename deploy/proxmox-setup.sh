@@ -42,41 +42,10 @@ MODE="provision"
 CTID_ARG=""
 UPDATE_ARGS=()
 
-# ---------------------------------------------------------------------------
-# Logging (colors only on an interactive terminal, honours NO_COLOR)
-# ---------------------------------------------------------------------------
-if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
-  C_RED=$'\033[31m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'
-  C_BOLD=$'\033[1m'; C_RESET=$'\033[0m'
-else
-  C_RED=""; C_GREEN=""; C_YELLOW=""; C_BOLD=""; C_RESET=""
-fi
-
-log_info() { printf '%s[info]%s  %s\n' "${C_GREEN}" "${C_RESET}" "$*"; }
-log_warn() { printf '%s[warn]%s  %s\n' "${C_YELLOW}" "${C_RESET}" "$*" >&2; }
-log_err()  { printf '%s[error]%s %s\n' "${C_RED}" "${C_RESET}" "$*" >&2; }
-log_step() { printf '\n%s==> %s%s\n' "${C_BOLD}" "$*" "${C_RESET}"; }
-die()      { log_err "$*"; exit 1; }
-
-# run CMD... : execute, or only print the command under --dry-run.
-run() {
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    printf '%s[dry-run]%s %s\n' "${C_YELLOW}" "${C_RESET}" "$*"
-    return 0
-  fi
-  "$@"
-}
-
-cleanup() {
-  # Capture the exit status first and re-exit with it: bash otherwise lets
-  # the last trap command decide the script's exit status.
-  local rc=$?
-  if [[ -n "${WORKDIR}" && -d "${WORKDIR}" ]]; then
-    rm -rf -- "${WORKDIR}"
-  fi
-  exit "${rc}"
-}
-trap cleanup EXIT
+# Logging, run (dry-run aware), the WORKDIR cleanup trap, install_if_changed and
+# UPDATE_UNITS, shared with the other setup script.
+# shellcheck source-path=SCRIPTDIR source=lib/common.sh
+source "${SCRIPT_DIR}/lib/common.sh"
 
 usage() {
   cat <<'USAGE'
@@ -404,18 +373,6 @@ EOF
 # ---------------------------------------------------------------------------
 # Host: udev rule and helper
 # ---------------------------------------------------------------------------
-# install_if_changed SRC DST MODE : returns 0 when DST was (re)written.
-install_if_changed() {
-  local src="$1" dst="$2" mode="$3"
-  if [[ -f "${dst}" ]] && cmp -s "${src}" "${dst}"; then
-    log_info "unchanged: ${dst}"
-    return 1
-  fi
-  run install -m "${mode}" -- "${src}" "${dst}"
-  log_info "installed: ${dst}"
-  return 0
-}
-
 install_host_udev() {
   log_step "MOTU udev rule and helper (host)"
   local helper_src="${WORKDIR}/motu-bridge-helper" rule_src="${WORKDIR}/99-motu-mk5.rules"
@@ -764,7 +721,7 @@ provision_container() {
 # web-requested install (path unit) in the container, and run a first check.
 push_update_units() {
   local ctid="$1" u
-  for u in cuemix-update-check.service cuemix-update-check.timer cuemix-update-request.path cuemix-update-request.service; do
+  for u in "${UPDATE_UNITS[@]}"; do
     [[ -f "${SCRIPT_DIR}/systemd/${u}" ]] || die "missing ${SCRIPT_DIR}/systemd/${u} (run from a repository checkout)"
     run pct push "${ctid}" "${SCRIPT_DIR}/systemd/${u}" "/etc/systemd/system/${u}" --perms 0644
   done
