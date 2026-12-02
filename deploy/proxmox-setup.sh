@@ -760,16 +760,16 @@ provision_container() {
   push_update_units "${CTID}"
 }
 
-# push_update_units CTID : install the hourly release check (timer) and the
-# web-requested install (path unit) in the container, and run a first check.
+# push_update_units CTID : install the hourly release check (timer), the
+# web-requested check and install (path units) in the container, and run a first check.
 push_update_units() {
   local ctid="$1" u
-  for u in cuemix-update-check.service cuemix-update-check.timer cuemix-update-request.path cuemix-update-request.service; do
+  for u in cuemix-update-check.service cuemix-update-check.timer cuemix-update-check-request.path cuemix-update-request.path cuemix-update-request.service; do
     [[ -f "${SCRIPT_DIR}/systemd/${u}" ]] || die "missing ${SCRIPT_DIR}/systemd/${u} (run from a repository checkout)"
     run pct push "${ctid}" "${SCRIPT_DIR}/systemd/${u}" "/etc/systemd/system/${u}" --perms 0644
   done
   run pct exec "${ctid}" -- systemctl daemon-reload
-  run pct exec "${ctid}" -- systemctl enable --now cuemix-update-check.timer cuemix-update-request.path
+  run pct exec "${ctid}" -- systemctl enable --now cuemix-update-check.timer cuemix-update-check-request.path cuemix-update-request.path
   run pct exec "${ctid}" -- systemctl start --no-block cuemix-update-check.service || log_warn "first update check could not start"
 }
 

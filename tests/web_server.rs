@@ -812,6 +812,7 @@ async fn requests_for_an_unknown_host_name_are_refused_everywhere(
         ("GET", "/api/v1/summary", None),
         ("GET", "/api/update", None),
         ("POST", "/api/update", Some(r#"{"version":"v9.9.9"}"#)),
+        ("POST", "/api/update/check", Some("")),
         ("GET", "/ws", None),
     ] {
         let mut headers = evil.to_vec();
@@ -912,6 +913,7 @@ async fn update_endpoints_refuse_cross_site_origins() -> Result<(), Box<dyn std:
     for (method, path, body) in [
         ("GET", "/api/update", None),
         ("POST", "/api/update", Some("")),
+        ("POST", "/api/update/check", Some("")),
         (
             "PUT",
             "/api/update/prefs",
@@ -1001,6 +1003,7 @@ async fn admin_token_pairing_and_enforcement() -> Result<(), Box<dyn std::error:
     // Not paired: admin-only HTTP routes answer 401.
     for (method, path, body) in [
         ("POST", "/api/update", Some("")),
+        ("POST", "/api/update/check", Some("")),
         (
             "PUT",
             "/api/update/prefs",
