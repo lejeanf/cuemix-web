@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { biquadMagDb, bwToQ, eqResponseDb, freqToX, peakingBiquad, xToFreq } from './eq';
+import { biquadMagDb, eqResponseDb, freqToX, peakingBiquad, xToFreq } from './eq';
 import { CLIP_POS, dbToMeterPos, levelToPos, stepMeter } from './meters';
 import { EQ_MODE, TRIM_MIN_DB, eqModeName, type EqBand, type Param } from './protocol';
 import { ParamSender, paramKey } from './sender';
-import { isHexColor, isValidLabelName, isValidPresetName } from './validate';
+import { isValidLabelName, isValidPresetName } from './validate';
 import { isHwMapped, isHwReadOnly } from './hwmap';
 
 describe('ParamSender throttle', () => {
@@ -67,16 +67,13 @@ describe('validation', () => {
     expect(isValidPresetName('a/b')).toBe(false);
     expect(isValidPresetName('x'.repeat(65))).toBe(false);
   });
-  it('label names and colors', () => {
+  it('label names', () => {
     expect(isValidLabelName('Vox')).toBe(true);
     expect(isValidLabelName('')).toBe(false);
     expect(isValidLabelName('   ')).toBe(false);
     expect(isValidLabelName('a\nb')).toBe(false);
     expect(isValidLabelName('é'.repeat(64))).toBe(true);
     expect(isValidLabelName('x'.repeat(65))).toBe(false);
-    expect(isHexColor('#06B6D4')).toBe(true);
-    expect(isHexColor('06B6D4')).toBe(false);
-    expect(isHexColor('#fff')).toBe(false);
   });
 });
 
@@ -127,9 +124,6 @@ describe('EQ math', () => {
     expect(Math.abs(eqResponseDb(eq, 2000))).toBeLessThan(1);
     eq[1].bw_oct = 0.5;
     expect(eqResponseDb(eq, 2000)).toBeGreaterThan(3);
-  });
-  it('bandwidth 1 octave is Q ~1.41', () => {
-    expect(bwToQ(1)).toBeCloseTo(Math.SQRT2, 6);
   });
   it('log axis round trip', () => {
     expect(freqToX(20)).toBeCloseTo(0, 12);

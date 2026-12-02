@@ -2,7 +2,7 @@
   import { store } from '../lib/store.svelte';
   import { S } from '../lib/strings';
   import { TRIM_MIN_DB } from '../lib/protocol';
-  import { formatDb, volKnobFromNorm, volKnobToNorm } from '../lib/fader';
+  import { VOL_CURVE, dbText } from '../lib/fader';
   import { OUTPUT_EQ_PRESETS, matchPreset, presetWrites } from '../lib/eqPresets';
   import Knob from './Knob.svelte';
   import Meter from './Meter.svelte';
@@ -13,9 +13,6 @@
 
   const st = $derived(store.state);
   const off = $derived(!store.ready);
-  const dbText = (v: number) => `${formatDb(v, 0)} dB`;
-  /** Monitor and Phones: the Simple view's volume curve, 1 dB per key. */
-  const volCurve = { toNorm: (v: number) => volKnobToNorm(v, TRIM_MIN_DB), fromNorm: (n: number) => volKnobFromNorm(n, TRIM_MIN_DB) };
   let eqOut = $state(0);
   let eqBand = $state(0);
   const eqHint = $derived(store.hint('output_eq_freq'));
@@ -47,31 +44,35 @@
   }
 </script>
 
+{#snippet vol(param: 'main_vol' | 'phones_vol', name: string, db: number, slot: number, meter: string, title: string)}
+  <Knob
+    value={db}
+    min={TRIM_MIN_DB}
+    max={0}
+    step={1}
+    keyStep={1}
+    curve={VOL_CURVE}
+    label={name}
+    ariaLabel="{name} level"
+    size={48}
+    format={dbText}
+    disabled={off}
+    hint={store.hint(param)}
+    onchange={(v, f) => store.set({ param, db: Math.round(v) }, f)}
+  />
+  <div class="km" {title}>
+    <Meter index={METER_SLOT.output(slot)} label="{meter} L meter" />
+    <Meter index={METER_SLOT.output(slot + 1)} label="{meter} R meter" />
+  </div>
+{/snippet}
+
 {#if st}
   <div class="out">
     <div class="top">
       <section class="card mon" aria-label={S.monitoring}>
         <h3>{S.monitoring}</h3>
         <div class="row">
-          <Knob
-            value={st.main.db}
-            min={TRIM_MIN_DB}
-            max={0}
-            step={1}
-            keyStep={1}
-            curve={volCurve}
-            label={S.monitor}
-            ariaLabel="{S.monitor} level"
-            size={48}
-            format={dbText}
-            disabled={off}
-            hint={store.hint('main_vol')}
-            onchange={(v, f) => store.set({ param: 'main_vol', db: Math.round(v) }, f)}
-          />
-          <div class="km" title="Main output level (before the volume)">
-            <Meter index={METER_SLOT.output(0)} label="Main L meter" />
-            <Meter index={METER_SLOT.output(1)} label="Main R meter" />
-          </div>
+          {@render vol('main_vol', S.monitor, st.main.db, 0, 'Main', 'Main output level (before the volume)')}
           <div class="btns">
             <button class="t" class:on={st.control_room.mono} aria-pressed={st.control_room.mono} disabled={off}
               onclick={() => store.set({ param: 'mono', on: !st.control_room.mono }, true)}>{S.mono}</button>
@@ -82,25 +83,7 @@
             <button class="t red" class:on={st.control_room.talkback} aria-pressed={st.control_room.talkback} disabled={off}
               onclick={() => store.set({ param: 'talkback', on: !st.control_room.talkback }, true)}>{S.talkback}</button>
           </div>
-          <Knob
-            value={st.control_room.phones_db}
-            min={TRIM_MIN_DB}
-            max={0}
-            step={1}
-            keyStep={1}
-            curve={volCurve}
-            label={S.phones}
-            ariaLabel="{S.phones} level"
-            size={48}
-            format={dbText}
-            disabled={off}
-            hint={store.hint('phones_vol')}
-            onchange={(v, f) => store.set({ param: 'phones_vol', db: Math.round(v) }, f)}
-          />
-          <div class="km" title="Phones level (before the volume)">
-            <Meter index={METER_SLOT.output(10)} label="Phones L meter" />
-            <Meter index={METER_SLOT.output(11)} label="Phones R meter" />
-          </div>
+          {@render vol('phones_vol', S.phones, st.control_room.phones_db, 10, 'Phones', 'Phones level (before the volume)')}
         </div>
       </section>
 

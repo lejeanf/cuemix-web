@@ -36,6 +36,10 @@ need attention. Preset files carry `schema_version`; see
   property encoder/decoder and the OSC parser; the state diff (`params_between`, used for
   preset recall and the full OSC dump) is written with a small collector, same params in the
   same order. No behaviour change (`docs/SIMPLIFICATION-REVIEW.md`, PR 3).
+- Web UI, internal: unused strings and helpers removed, the Simple view's Monitor and Phones
+  cards and the Output tab's two volume knobs each drawn once, the volume-knob curve and
+  date formatting shared, and one wheel/arrow-key step routine in `Knob`. Same look and
+  behaviour; the bundle is about 2 KB smaller (`docs/SIMPLIFICATION-REVIEW.md`, PR 4).
 
 ### Security
 - The speaker plug's Digest client nonce now comes from the operating system's random source
