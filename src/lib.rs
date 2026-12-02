@@ -9,7 +9,6 @@
 //! - [`osc`]     — OSC address table and the UDP bridge.
 //! - [`web`]     — JSON WebSocket contract and the Axum server.
 //! - [`engine`]  — actor owning `MotuState`; command/event bus between all sides.
-//! - [`measure`] — room test: noise from the user's MPD, mixer snapshot/restore.
 //! - [`power`]   — server-side Monitor/Phones on/off: fade curve and remembered level.
 //! - [`plug`]    — speaker plug: URLs, fence, hand-written HTTP GET.
 //! - [`presets`] — preset and `labels.json` persistence.
@@ -21,7 +20,6 @@
 
 pub mod config;
 pub mod engine;
-pub mod measure;
 pub mod motu;
 pub mod osc;
 pub mod plug;

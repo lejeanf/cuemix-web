@@ -75,8 +75,7 @@ changements venant du matériel sont appliqués et diffusés, **jamais renvoyés
 | `src/web/server.rs` | Axum : `/ws`, `/api/health` (`api`), SPA embarquée, `X-Forwarded-For` | ✅ |
 | `src/web/api.rs` | HTTP court `GET /api/v1/summary`, `POST /api/v1/command` (contrôles, widgets, Raccourcis ; même règle `Origin` que `/ws`) | ✅ |
 | `src/web/admin.rs` | Jeton admin facultatif (`[web] admin_token = "auto"`) : création du fichier (0600, 32 octets aléatoires), lien d'appairage (fragment `#pair=`), `GET /api/admin`, `POST /api/admin/pair` (cookie `HttpOnly`, `SameSite=Strict`), `POST /api/admin/unpair` ; `is_admin` (cookie ou `Authorization: Bearer`, comparaison en temps constant) | ✅ |
-| `src/web/update.rs` | `GET /api/update` (statut du timer root, liste des versions, `version_pinning`, `show_prerelease`), `POST /api/update` (alias `/api/update/install`) : corps facultatif `{"version":"vX.Y.Z"}` validé (syntaxe **et** présence dans la liste du statut), écrit dans le fichier de demande de façon atomique ; `PUT /api/update/prefs` (`update-prefs.json`) ; en-tête `x-cuemix-update` exigé en écriture | ✅ |
-| `src/measure/` | Test de pièce (D28) : `mod.rs` (tâche pilotée par l'engine : instantané → silence des autres entrées → MPD → attente → restauration exacte, chien de garde), `mpd.rs` (client MPD TCP texte, délais 2 s), `noise.rs` (`GET /api/measure/noise.wav`, bruit rose 90 s en flux) | ✅ |
+| `src/web/update.rs` | `GET /api/update` (statut du timer root, liste des versions, `version_pinning`, `show_prerelease`), `POST /api/update` (l'alias `/api/update/install`, jamais appelé, est retiré en 0.9.x) : corps facultatif `{"version":"vX.Y.Z"}` validé (syntaxe **et** présence dans la liste du statut), écrit dans le fichier de demande de façon atomique ; `POST /api/update/check` (contrôle immédiat, sans corps, délai de 30 s) ; `PUT /api/update/prefs` (`update-prefs.json`) ; en-tête `x-cuemix-update` exigé en écriture | ✅ |
 | `src/zeroconf.rs` | Annonce mDNS `http://<mdns_hostname>.local:<port>` | ✅ |
 | `tests/` | Mock MOTU + intégration `mock_motu`, `motu_client`, `osc_bridge`, `web_server`, `speaker_plug` (séquence complète contre une vraie prise HTTP sur 127.0.0.1), `osc_settings` (changement de réglages OSC en direct sur de vrais sockets UDP) | ✅ |
 
@@ -210,7 +209,7 @@ MotuState
   prise → échauffement → remontée au niveau d'origine ; Marche pendant le délai d'extinction (prise encore
   allumée) remonte directement, sans échauffement. L'écriture de `power.json` se fait en tâche de fond
   (atomique, dernière valeur gagnante).
-* `power` et `speaker_plug` sont émis à la connexion (après `measure`) et à chaque changement
+* `power` et `speaker_plug` sont émis à la connexion (après `presets`) et à chaque changement
   réel (comparés au dernier envoyé, à la fin de chaque tour de boucle) ; ils ne touchent jamais
   `● Modifié`.
 * **Réglages OSC** (0.7.0, D30) : `set_osc_settings` est validé (syntaxe : `listen` `ip:port` avec port 1024–65535 sans multicast, 0 à 8 cibles `ip:port` / `[v6]:port` / `nom:port`),
@@ -246,8 +245,6 @@ Client → serveur (`Command`, tag `cmd`) :
 {"cmd":"rename_preset","name":"live","to":"live 2"}
 {"cmd":"set_preset_in_simple","name":"studio","show":false}
 {"cmd":"set_label","ch":2,"label":{"name":"Vox","color":"#06B6D4"}}
-{"cmd":"measure_start"}
-{"cmd":"measure_stop"}
 {"cmd":"power","channel":"main","on":false}
 {"cmd":"set_return_level","channel":"phones","db":-24}
 {"cmd":"set_speaker_plug","settings":{"enabled":true,"kind":"shelly_rpc","host":"plug.example","switch_id":0,"on_url":"","off_url":"","username":"","password":"…","warmup_ms":2000,"off_delay_ms":300,"timeout_ms":2000}}
@@ -255,7 +252,7 @@ Client → serveur (`Command`, tag `cmd`) :
 {"cmd":"set_osc_settings","settings":{"listen":"0.0.0.0:8000","targets":["192.0.2.20:9000","ipad.local:9000"]}}
 ```
 
-Serveur → client (`ServerEvent`, tag `event`) — à la connexion : `snapshot`, `labels`, `presets`, `measure`, `power`, `speaker_plug`, `osc_settings` (puis `patch` s'il est connu).
+Serveur → client (`ServerEvent`, tag `event`) — à la connexion : `snapshot`, `labels`, `presets`, `power`, `speaker_plug`, `osc_settings` (puis `patch` s'il est connu).
 
 ```json
 {"event":"snapshot","state":{…},"session":{"active_preset":null,"modified":false,"connection":"demo"}}
@@ -265,7 +262,6 @@ Serveur → client (`ServerEvent`, tag `event`) — à la connexion : `snapshot`
 {"event":"presets","names":["default","live","studio"],"hidden":["studio"]}
 {"event":"labels","channels":{"2":{"name":"Vox","color":"#06B6D4"}}}
 {"event":"meters","levels":[0.0,0.12,…]}
-{"event":"measure","state":"playing","source":[6,7],"until":"2026-11-16T20:15:30Z"}
 {"event":"power","main":{"on":true,"fading":"out","plug":"on","return_db":-18.0},"phones":{"on":true,"fading":null,"plug":null,"return_db":null}}
 {"event":"speaker_plug","settings":{…},"urls":{"on":"http://plug.example/rpc/Switch.Set?id=0&on=true","off":"…&on=false"},"state":"unknown"}
 {"event":"speaker_plug_result","on":true,"ok":false,"message":"no answer (timeout)"}
@@ -326,7 +322,7 @@ service).
 Échange : la première requête part **sans** identifiants. Sur `401` et seulement si un mot de passe
 est enregistré, la même requête est renvoyée une fois, sur une nouvelle connexion (`Connection: close`),
 avec `Authorization` calculé d'après `WWW-Authenticate` : Digest RFC 7616 (`SHA-256` préféré, `MD5`,
-variantes `-sess`, `qop=auth` ou sans `qop`, `opaque` renvoyé, `nc=00000001`, `cnonce` aléatoire) ;
+variantes `-sess`, `qop=auth` ou sans `qop`, `opaque` renvoyé, `nc=00000001`, `cnonce` aléatoire : 128 bits du générateur du système, `getrandom`) ;
 pour un Shelly Gen2+ : `HA1 = SHA256(admin:realm:pass)`, `HA2 = SHA256(GET:uri)`,
 `response = SHA256(HA1:nonce:nc:cnonce:auth:HA2)`. Basic (RFC 7617) seulement pour `shelly_gen1`,
 `tasmota` et `custom` (un `shelly_rpc` qui demande Basic est refusé). `auth-int`, `SHA-512-256` et
@@ -367,18 +363,9 @@ accepté) et répondent avec `Cache-Control: no-store`.
 `{"cmd":"set","param":"main_vol","db":-12}`, `{"cmd":"set","param":"phones_vol","db":-30}`,
 `{"cmd":"power","channel":"main","on":true}` et `{"cmd":"load_preset","name":"live"}` (corps ≤ 16 KiB,
 sinon 413 ; `Content-Type: application/json` obligatoire, sinon 415). Réponses : `200 {"ok":true}` ; sinon `{"ok":false,"error":"…"}` avec **400** (JSON invalide,
-commande non permise — dont `measure_start`, qui reste lié au client WebSocket qui l'a lancé —,
+commande non permise,
 valeur ou nom refusé par le moteur), **404** (préset inexistant), **403** (`Origin`), **503**
 (moteur arrêté). Le changement est diffusé à tous les clients comme d'habitude (origine `System`).
-
-`measure` : `state` ∈ `unavailable` (pas de `[measure] mpd`, aucune MOTU identifiée ou liaison pas `online`), `idle`,
-`starting`, `quiet` (la musique de l'utilisateur est mise en pause et la pièce reste silencieuse 3,5 s : le téléphone enregistre le bruit de fond ; `until` = fin de cette phase), `playing` (MPD a confirmé la lecture du bruit), `restoring`, `error` (avec `message` ;
-la restauration est déjà faite, `idle` suit). `source` = entrées de mixage portant le signal MPD ;
-`until` (RFC 3339 UTC) = fin de la phase `quiet`, ou heure d'arrêt du chien de garde en `playing`. Séquence : `starting` → `quiet` → `playing` → `restoring` → `idle`. `measure_start`
-hors `idle` est refusé par un `error` au seul client demandeur. Le test s'arrête (comme `measure_stop`) quand le client WebSocket qui l'a démarré se déconnecte ; la déconnexion d'un autre client ne change rien (le chien de garde reste le filet de sécurité). L'`engine` mémorise le dernier état
-(rejoué à chaque connexion) et transmet `measure_start/stop` à la tâche `measure` ; celle-ci écrit
-ses changements de mixage par `Command::Set` d'origine `System` : l'état, la carte et tous les
-clients restent cohérents.
 
 `param` : `mix_vol` (`gain`), `mix_pan` (`value`), `mix_mute`, `mix_solo`, `main_vol` (`db`),
 `preamp_gain` (`db`), `phantom`, `pad`, `phase`, `route`, `dim`, `mono`, `speaker_b`,
@@ -408,26 +395,11 @@ relire le diff. Le futur client iOS peut s'appuyer sur le même fichier.
 
 ### 3.6 Table OSC (UDP `:8000`, indices **1-based**)
 
-| Adresse | Arg. | `Param` (conversion) |
-|---|---|---|
-| `/mix/{bus}/ch/{ch}/vol` | float `0..1` | `mix_vol` (`gain = (p/0.75)^K`, 0.75 = 0 dB) |
-| `/mix/{bus}/ch/{ch}/pan` | float `-1..1` | `mix_pan` |
-| `/mix/{bus}/ch/{ch}/mute` · `/solo` | int/float/bool | `mix_mute` · `mix_solo` |
-| `/mix/main/vol` | float `0..1` | `main_vol` (trim : 1.0 = 0 dB, 0 = −100 dB) |
-| `/mix/main/power` · `/controlroom/phones/power` | int/float/bool | `Command::Power` (fondu serveur, D29) ; feedback : int `0/1` = **où va** le canal (démarre à 1 dès qu'un fondu d'allumage commence, à 0 dès qu'un fondu d'extinction commence) |
-| `/preamp/{ch}/gain` | float dB `0..74` | `preamp_gain` |
-| `/preamp/{ch}/48v` · `/pad` · `/phase` | int | `phantom` · `pad` · `phase` |
-| `/eq/{ch}/band/{b}/mode` · `/bypass` · `/freq` · `/gain` · `/bw` | int / float | `input_eq_*` (`ch` 1–8, `b` 1–4 ; Hz, dB, Q) |
-| `/output/{n}/eq/band/{b}/mode` · `/bypass` · `/freq` · `/gain` · `/bw` | int / float | `output_eq_*` (`n` 1–12, `b` 1–3) |
-| `/comp/{ch}/bypass` · `/threshold` · `/attack` · `/release` · `/ratio` · `/makeup` | int / float | `comp_*` (dB, ms, `n:1`, make-up linéaire) |
-| `/gate/{ch}/bypass` · `/threshold` · `/attack` · `/release` | int / float | `gate_*` (`ch` 1–2) |
-| `/reverb/decay` · `/damping` · `/predelay` · `/width` · `/preset` | float / int | `reverb_*` (unités natives 0–100, ms, n° brut) |
-| `/clock/rate` · `/clock/source` | int Hz · string | `sample_rate` · `clock_source` (`internal`/`spdif`/`optical`) |
-| `/routing/in/{in}/out/{out}` | int | `route` |
-| `/controlroom/dim` · `/mono` · `/ab` · `/talkback` | int | `dim` · `mono` · `speaker_b` · `talkback` |
-| `/controlroom/phones/vol` | float `0..1` | `phones_vol` (trim) — extension à HANDOFF §3.1 |
-| `/output/{n}/trim` | float `0..1` | `output_trim` (sortie analogique `n`, 1–10) — onglet Output |
-| `/preset/load` | string | `Command::LoadPreset` |
+La table des adresses (arguments, `Param` et conversions) est tenue à un seul endroit :
+[README, *OSC quick reference*](../README.md#osc-quick-reference). Les adresses sont celles de
+HANDOFF §3.1, plus `/controlroom/phones/vol`, `/output/{n}/trim`, les adresses DSP / réverbération /
+horloge, `/mix/main/power` · `/controlroom/phones/power` (`Command::Power`, D29) et `/sync`.
+Source de vérité côté code : `src/osc/address.rs` (`parse` et `feedback`, testés aller-retour).
 
 Pont OSC : un pair est enregistré (TTL 10 min, 64 max, **8 nouveaux / 10 s**) dès qu'un message
 est accepté, et reçoit un **dump complet** — dumps limités à **1 / s au total** (anti-amplification
@@ -471,7 +443,7 @@ vont jamais dans Git.
 Trois acteurs, chacun avec ses droits :
 
 * **Racine, minuterie** : `cuemix-update --check --status-file` (toutes les heures) écrit `update-status.json` — champs historiques (`installed`, `latest`, `tag`, `channel`,
-  `update_available`, `checked_at`, `release_url`) plus `features` (`["pin"]` : cet outil sait installer la version demandée), `releases` (au plus 20, plus récentes d'abord, brouillons exclus :
+  `update_available`, `checked_at`, `release_url`) plus `features` (`["pin","check"]` : cet outil sait installer la version demandée, et l'unité `cuemix-update-check-request.path` lance un contrôle à la demande de l'interface), `releases` (au plus 20, plus récentes d'abord, brouillons exclus :
   `{"tag","version","prerelease","published_at"}`), `latest_stable` et `latest_pre` (tag ou `null`). La liste vient de `GET /repos/…/releases?per_page=30`, lue **sans `jq`** (awk sur les clés
   de premier niveau de la sortie indentée de GitHub) ; chaque champ est revalidé avant d'être écrit. Format de liste non reconnu ou API en échec : liste vide, le contrôle n'échoue pas.
   La racine **ne lit pas** `update-prefs.json` (écrit par l'utilisateur web) : une demande vide installe la plus récente du canal de `config.toml`, comme avant ; l'interrupteur ne change que ce que propose l'interface (le serveur web calcule le badge à partir de `latest_stable` / `latest_pre`, et l'interface envoie toujours un tag explicite).
@@ -486,7 +458,8 @@ Trois acteurs, chacun avec ses droits :
   `status` (brut), `pending`, `pending_version`, `last_result` (`{code,outcome,at,version}`). `POST /api/update` accepte `{"version":"vX.Y.Z"}` : la syntaxe (regex ci-dessous) **et** la présence du tag dans `releases`
   sont vérifiées, la version installée est refusée, et `version_pinning` doit être vrai (sinon **422**, contrôlé avant la liste : on ne retombe jamais en silence sur « la plus récente ») ; une version sous le plancher est refusée (400, « releases older than v0.7.2 cannot be installed… »), pré-versions du plancher comprises. Deux installations acceptées à moins de **30 s** : la seconde reçoit **429**. La demande est écrite dans un fichier temporaire (nom unique) puis
   liée en dur (`link`) sur `update-request` : atomique, et refusée (409) s'il en existe déjà une. Sans corps : fichier vide, ancien comportement. `PUT /api/update/prefs` enregistre l'interrupteur.
-  Les écritures exigent l'en-tête `x-cuemix-update` ; corps ≤ 1 KiB. Les trois routes appliquent aussi la règle `Origin` de `/ws` (403).
+  `POST /api/update/check` (bouton « Check for updates » à côté du numéro de version) demande un contrôle **tout de suite** : il crée, vide, `update-check-request` à côté du fichier de demande (même écriture atomique) ; l'unité racine `cuemix-update-check-request.path` lance alors le service de contrôle habituel, qui supprime d'abord la demande (`ExecStartPre`) puis écrit le statut. Il faut `features` ∋ `check` dans le statut (sinon **422** : personne ne prendrait la demande), aucun corps (400 sinon), et les mêmes garde-fous que les autres écritures (`Origin`, en-tête, jeton admin, 413). Un seul contrôle accepté par **30 s** (GitHub limite à 60 appels non authentifiés par heure, un contrôle en fait deux) : dans ce délai, la réponse est `200 {"requested":false,"retry_after":N}` et l'interface reprend le dernier statut ; sinon `202 {"requested":true}`. Les deux portent `checked_at` (revalidé) : l'interface relit `GET /api/update` jusqu'à ce qu'il change (`check_pending` faux), 45 s au plus. `GET /api/update` ajoute `check_now` (le bouton n'apparaît que s'il est vrai) et `check_pending`.
+  Les écritures exigent l'en-tête `x-cuemix-update` ; corps ≤ 1 KiB. Les quatre routes appliquent aussi la règle `Origin` de `/ws` (403).
 * **Racine, demande** : l'unité `.path` lance `cuemix-update --run-request FILE --result-file FILE --status-file FILE`. Le fichier de demande est une **entrée non fiable** (le service web peut y écrire n'importe quoi,
   y compris un lien symbolique) : fichier ordinaire de 64 octets au plus, lu **une seule fois** par `timeout 5 dd iflag=nofollow,nonblock bs=65 count=1` (un lien symbolique ou un FIFO échangé entre le contrôle et la lecture ne peut ni être suivi ni bloquer root), vide (la plus récente du canal) ou **un seul tag** (≥ plancher) `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$` ; le contenu n'est jamais passé à un
   shell (un seul argument après `--version`) ni recopié dans les journaux ; tout autre contenu est refusé (code 2) sans rien installer, y compris un répertoire posé à la place du fichier (la suppression échoue sans arrêter l'enveloppe : le résultat est enregistré, et `TriggerLimitIntervalSec` / `TriggerLimitBurst` de l'unité `.path` empêchent une boucle). Le fichier est supprimé dès qu'il est lu. Une version plus ancienne est
@@ -496,7 +469,7 @@ Trois acteurs, chacun avec ses droits :
 
 **Installations existantes** : le programme de mise à jour intégré ne remplace que le **binaire**. `cuemix-update` (script) et les unités `systemd` ne sont poussés que par les scripts d'installation
 (`deploy/proxmox-setup.sh --update` côté hôte Proxmox, `deploy/linux-setup.sh --refresh-updater` sur Linux). Tant que ce n'est pas fait, le côté racine est l'ancien : son statut n'a pas `features`, donc
-`version_pinning` est `false` et l'interface masque le choix de version (le bouton *Install* habituel marche comme avant).
+`version_pinning` est `false` et l'interface masque le choix de version (le bouton *Install* habituel marche comme avant). De même, sans `features` ∋ `check`, `check_now` est `false` et le bouton de contrôle immédiat est masqué.
 
 ## 4. Comportements moteur
 
@@ -525,16 +498,25 @@ Trois acteurs, chacun avec ses droits :
   compromis pour exécuter du code sur la machine de build. Aucun paquet du lock n'en a besoin
   (seul `fsevents`, optionnel et macOS uniquement, en déclare un).
 * `.cargo/config.toml` : résolution compatible MSRV 1.85 (`cargo update` choisit des versions compatibles).
-* `ci.yml` : frontend → rust (fmt, clippy `-D warnings`, tests) · msrv · shell (shellcheck) · gitleaks + RFC1918.
+* `ci.yml` : frontend → rust (matrice : stable = fmt, clippy `-D warnings`, tests ; 1.85 = `cargo check`) · shell (shellcheck, `deploy/*.sh` et `deploy/lib/*.sh`) · gitleaks + RFC1918.
+* `deploy/lib/common.sh` : journalisation, `run` (mode `--dry-run`), nettoyage du répertoire de travail, `install_if_changed` et liste des unités de mise à jour, partagés par `linux-setup.sh` et `proxmox-setup.sh` (exécutés depuis un clone du dépôt). `cuemix-update.sh` reste autonome : il est copié seul sur la machine.
 * `security.yml` : `cargo audit` · `npm audit` · dependency-review (PR) · CodeQL ; actions épinglées par SHA de commit.
 * `release.yml` : musl x86_64/aarch64/armv7 (`cargo-zigbuild`), `.deb`, GitHub Release, image
   `ghcr.io` amd64/arm64 (distroless `nonroot`). Depuis 0.7.2 : `permissions: {}` par défaut, les jobs qui
   exécutent du code tiers (npm, scripts de build des crates) n'ont que `contents: read` ; seul `publish` a
   `contents: write` et seul `docker` a `packages: write` ; `persist-credentials: false` partout (le jeton ne reste
   pas dans `.git/config`) ; aucun cache (npm, `rust-cache`, Docker `gha`) dans les builds de release ; `deploy/min-version`
-  est publié avec la release et doit être ≤ au tag. Toutes les actions, y compris celles de GitHub, sont
+  est publié avec la release (la copie signée par le job `sign`) et doit être ≤ au tag ; l'image Docker
+  reprend le binaire des archives de la release. Toutes les actions, y compris celles de GitHub, sont
   épinglées par SHA de commit ; l'archive de gitleaks est vérifiée par sha256 ; l'image de base Docker est
-  épinglée par digest ; un lancement manuel (`workflow_dispatch`) construit sans rien publier.
+  épinglée par digest ; un lancement manuel (`workflow_dispatch`) sur une branche construit sans rien publier.
+* Release en une PR (D35, `docs/RELEASING.md`) : `scripts/bump-version.sh X.Y.Z` met la version dans `Cargo.toml`,
+  `Cargo.lock`, `frontend/package.json`, `frontend/package-lock.json` et date la section du CHANGELOG ;
+  `scripts/check-version.sh` vérifie qu'elles concordent (CI de chaque PR, `release-tag.yml`, préliminaire de
+  `release.yml`). `release-tag.yml` (push sur `main` touchant `Cargo.toml`, `contents: write` + `actions: write`,
+  aucun code tiers) crée le tag annoté `vX.Y.Z` s'il n'existe pas, puis lance `release.yml` sur ce tag par
+  `workflow_dispatch` (un tag créé avec `GITHUB_TOKEN` ne déclenche pas d'autre workflow). `release.yml` refuse
+  un tag qui a déjà une release (au préliminaire et juste avant la publication).
 * Releases signées par minisign (D32) : `cuemix-update` vérifie la signature (clé épinglée, nom de fichier exact)
   avant le sha256 et avant toute extraction.
 * `cuemix-update` n'exécute jamais en root un binaire seulement téléchargé : le contrôle `--version` passe par
@@ -578,7 +560,7 @@ Trois acteurs, chacun avec ses droits :
   (anti-détournement cross-site) ; envois bornés à 2 s (un client bloqué est déconnecté) ;
   `X-Forwarded-For` : entrée la plus à droite, seulement si `trust_forwarded_headers` (défaut `false`).
 * `/api/v1/*` : même contrôle `Origin` que `/ws` ; commandes limitées à `main_vol`, `phones_vol`, `power`,
-  `load_preset` (le test de pièce reste lié à son WebSocket) ; corps ≤ 16 KiB.
+  `load_preset` ; corps ≤ 16 KiB.
 * **Couche de validation des entrées (0.7.1)** : tout ce qui entre est vérifié *avant* usage, puis relu
   dans des structures typées, jamais dans un `serde_json::Value` (`deny_unknown_fields` pour les corps
   de mise à jour et les réglages prise/OSC ; les `Command`/`Param` sont typées mais tolèrent les champs en trop).
@@ -598,8 +580,12 @@ Trois acteurs, chacun avec ses droits :
 * **Prise enceintes** : le serveur reçoit une adresse à contacter, donc il est borné — `http://` en GET
   uniquement, sans redirection ni identifiants, délai court, réponse lue sur 8 KiB au plus, et toute
   adresse résolue doit être privée, lien-local ou de bouclage (à l'enregistrement **et** à chaque envoi,
-  sur l'adresse vérifiée). Un seul test manuel à la fois. Les prises à mot de passe ne sont pas gérées.
-* **Pas d'authentification** : n'exposer que sur un LAN de confiance ou derrière un proxy authentifiant.
+  sur l'adresse vérifiée). Un seul test manuel à la fois. Identifiants facultatifs (0.9.0) : envoyés
+  seulement après un défi `401` (Digest RFC 7616, Basic pour Shelly Gen1 / Tasmota / URL perso), jamais
+  après une redirection ; mot de passe en écriture seule (`speaker-plug.json` en 0600).
+* **Accès** : pas de comptes ; le jeton admin facultatif (D33, ci-dessus) réserve installations, prise et
+  OSC aux appareils appairés. Sinon, n'exposer que sur un LAN de confiance ou derrière un proxy
+  authentifiant.
 * Fichiers locaux git-ignorés : `config.toml`, `*.local.toml`, `deploy/*.env`, `.env`, `*.pem`,
   `*.key`, `data/labels.json`, `data/power.json`, `data/speaker-plug.json`, `data/osc.json`, `data/update-prefs.json`, `data/presets/*.json`, `.claude/`.
 * `.gitleaks.toml` : règles par défaut + RFC1918 ; exemples en `192.0.2.x`/`127.0.0.1`/`169.254.x.x`.
@@ -635,19 +621,20 @@ Trois acteurs, chacun avec ses droits :
 | D25 | Meters : trame 6000 brute relayée (`meter_raw`, ≈ 30/s) et décodée **côté client** avec la table du bus de patch du mk5 (`frontend/src/lib/meterMap.ts`), confirmée au *Meter probe* et par la table de CueMix 5 | Le serveur reste agnostique ; d'autres modèles = une autre table |
 | D26 | Onglet *Routing* supprimé ; `route` et la matrice restent dans l'état (inertes) pour la compatibilité des présets | La matrice booléenne ne correspond pas au matériel (5010 = une source par sortie) ; les mixes couvrent l'usage |
 | D27 | Valeur 1006/1026 = **Q** (0,45-10) et non une largeur en octaves ; le champ garde le nom `bw_oct` pour les présets | Table et UI de CueMix 5 |
-| D28 | Bruit de test de pièce fourni par le **MPD de l'utilisateur** (`[measure] mpd`, sortie analogique reliée à Line 7-8) et servi par `GET /api/measure/noise.wav` ; la carte n'a **aucun générateur** (table des propriétés de CueMix 5 vérifiée). Pendant le test : instantané puis silence des autres entrées du Main (bus 0), solos coupés, EQ de sortie Main (slot 0) et EQ d'entrée des sources en bypass, via les `Set` normaux ; restauration exacte des seules valeurs changées (une entrée déjà coupée reste coupée), puis reprise de MPD (morceau, position, pause ; MPD est mis en pause par le serveur pendant la phase `quiet`, un arrêt à ce stade fait simplement `pause 0`) ; chien de garde `max_seconds` (20-80 s) ; écritures « silence d'abord » (mutes/solos qui coupent, puis le reste, puis les démutes). L'analyse (micro du téléphone) se fait dans le navigateur | Pas de nouvelle fonction matériel ni de dépendance ; le bruit passe par la chaîne réelle (entrée → mixage → sortie) ; toute erreur réseau MPD aboutit à une restauration propre puis `error` → `idle`. La liste de restauration est écrite dans `measure-restore.json` (à côté de `labels.json`) avant tout changement et gardée jusqu'à ce que la liaison soit restée `online` 3 s après l'envoi : perte de liaison, débranchement, arrêt ou crash en cours de test → restauration rejouée dès que la MOTU est de nouveau `online` (y compris au redémarrage). Limite : après un crash, MPD n'est pas restauré |
+| D28 | ~~Test de pièce : bruit fourni par le MPD de l'utilisateur, analyse micro dans le navigateur~~ — **retirée** (fonction jamais aboutie, supprimée ; voir CHANGELOG `[Unreleased]`) | Numéro conservé ; ne pas réutiliser |
 | D29 | **Marche/arrêt de Monitor et Phones sur le serveur** (commande `power`, fondu du moteur, niveau mémorisé dans `power.json`), **prise enceintes** (Main : arrêt = fondu → délai → prise éteinte ; marche = prise → échauffement → fondu), et **API HTTP courte** `/api/v1` (arbitrage mainteneur 2026-11-25, `docs/IOS-PLAN.md` §5.1–5.2b ; sortie en 0.6.0). Le navigateur ne fait plus le fondu (`channelFade` et les clés `localStorage` supprimées, sans migration : le pire cas est un Marche qui monte à −70 dB). Le moteur applique la même courbe que l'ancien code web ; les réglages de la prise viennent de `[speaker_plug]` et du fichier enregistré depuis l'interface ; la requête est un `GET` HTTP écrit à la main sur `TcpStream` (aucune dépendance HTTP ajoutée) et **bornée par une barrière d'adresses locales** | Le niveau mémorisé et le fondu doivent être partagés entre appareils (téléphone, portable, OSC, contrôles iOS, qui ne peuvent pas faire tourner un fondu) ; une prise commandée par le serveur marche depuis n'importe quel client et ne coupe jamais les enceintes à pleine puissance. Compatibilité : `power` / `speaker_plug` / `notice` sont de nouveaux événements (un client ancien les ignore) ; l'événement `power` s'insère entre `measure` et `patch` à la connexion |
 | D30 | **Réglages OSC enregistrés et appliqués en direct** (`osc.json`, commande `set_osc_settings`, événement `osc_settings`) ; **choix de la version à installer** dans l'interface, y compris plus ancienne. **Remplace les parties de D24** « canal pas dans l'UI » (désormais `update-prefs.json`, `PUT /api/update/prefs` ; `[update] channel` n'est plus que la valeur par défaut) et « contenu du fichier de demande jamais lu » (la racine le lit, comme **entrée non fiable** : 64 octets, regex stricte de tag, aucun passage par un shell, refus sans installation, aucune recopie dans les journaux ; le serveur web, lui, ne l'écrit qu'après avoir vérifié le tag dans la liste du statut). La séparation des droits ne change pas : le service web reste non privilégié, sans accès réseau sortant, et ne fait qu'écrire trois petits fichiers ; seule la racine télécharge, vérifie le sha256 et remplace le binaire. Les unités et `cuemix-update` ne se mettent pas à jour seuls : un statut sans `features` ∋ `pin` désactive le choix de version | Les réglages OSC se changent depuis la tablette sans éditer `config.toml` ni redémarrer ; revenir à une version antérieure est le seul remède rapide à une régression en séance (rétrogradation garantie par sha256, santé et retour arrière) ; rien de ce que le service web écrit ne peut choisir autre chose qu'un tag publié |
 | D31 | **Plancher de version** (0.7.2) : ni l'interface ni la racine n'installent une release plus ancienne que la dernière qui corrige une faille ou un bug grave (`v0.7.2`, relevable par l'asset `min-version` de la dernière release) ; seul root, en ligne de commande, peut passer outre (`cuemix-update --version vX --force`). Restreint D30 (« y compris plus ancienne ») | Sans plancher, n'importe quel client du réseau (ou une page piégée) pouvait réinstaller une version vulnérable ; le retour arrière rapide reste possible entre versions saines |
 | D32 | **Releases signées (minisign, 0.7.2)** : chaque fichier publié (`.tar.gz`, `.deb`, `min-version`) est signé par un job `sign` séparé, dans l'environnement GitHub protégé `release` (relecteur obligatoire, tags `v*`), qui n'exécute aucun code de build tiers et seul lit `MINISIGN_SECRET_KEY` / `MINISIGN_PASSWORD`. Le commentaire de confiance de chaque signature est `cuemix-web <nom du fichier>` ; le job vérifie tout contre `deploy/minisign.pub` avant publication. `cuemix-update` (clé épinglée `MINISIGN_PUBKEY`, égale à `deploy/minisign.pub`, vérifié par la CI), `linux-setup.sh` et le script de provisionnement Proxmox (clé passée par l'hôte) refusent tout fichier dont la signature est absente, invalide, d'une autre clé ou nomme un autre fichier ; `minisign` tourne sans privilèges. `min-version` non signé : ignoré (plancher intégré). Le sha256 reste vérifié | Le sha256 venait de la même release que le binaire : quiconque pouvait modifier une release (jeton volé, dépendance de build compromise) pouvait modifier les deux. Clé hors des jobs de build, approbation humaine à chaque release ; attestations GitHub écartées (un outil de plus dans le conteneur, dépendance à Sigstore) |
 | D33 | **Jeton admin facultatif** (0.7.2, désactivé par défaut) : `[web] admin_token = "auto"` génère un jeton (fichier 0600) et journalise une fois un lien d'appairage ; `cuemix-web --pair-link` le réaffiche (root). Un appareil appairé (cookie `HttpOnly`, `SameSite=Strict`, ou `Authorization: Bearer`) seul peut : installer une release, changer l'interrupteur des pré-versions (`/api/update*` → 401 sinon), `set_speaker_plug`, `test_speaker_plug`, `set_osc_settings` (erreur au seul client sinon). Le droit d'un WebSocket est fixé à l'ouverture ; l'interface rouvre sa connexion après l'appairage. Faders, présets, marche/arrêt restent ouverts. Révocation : supprimer le fichier et redémarrer | Le réseau domestique compte aussi des invités et des objets connectés : ce qui change le logiciel installé ou les cibles réseau du serveur ne doit pas leur être ouvert, sans imposer une connexion à chaque musicien. Le jeton est dans le fragment de l'URL, jamais dans un journal ni un `Referer` |
 | D34 | **Gestion des présets depuis l'interface** : `delete_preset`, `rename_preset` (refusé si le nouveau nom existe : rien n'est jamais écrasé ; le préset est réécrit sous le nouveau nom, champ `name` compris, puis l'ancien fichier est supprimé) et `set_preset_in_simple`. La liste des présets masqués dans la vue Simple est dans `<presets_dir>/.simple-view.json` (`{"hidden_in_simple":[…]}`), sans nouvelle clé de configuration ; aucun nom de préset ne peut commencer par `.`, donc ce fichier n'apparaît jamais dans la liste. L'événement `presets` porte `hidden` (sous-ensemble de `names`, absent des serveurs antérieurs) ; supprimer le préset actif efface `active_preset` (le son ne change pas), le renommer suit le nouveau nom ; le drapeau suit un renommage et disparaît avec une suppression | Le foyer ne voit dans la vue Simple que les présets utiles ; un fichier à part garde les présets eux-mêmes inchangés (compatibles avec les versions antérieures et avec l'export/import) |
-| D35 | **`tokio-tungstenite` aligné sur celui d'axum** (0.29 pour axum 0.8) : client MOTU et serveur `/ws` partagent la même pile `tungstenite` ; Dependabot ignore `>= 0.30` jusqu'à ce qu'axum suive | 0.30 n'ajoutait qu'une vérification côté serveur (inutile pour notre client MOTU ; notre `/ws` passe par la 0.29 d'axum de toute façon) et une seconde pile `rand`/`sha1`/`digest` : 124 → 111 crates d'exécution, binaire plus petit, moins à auditer |
+| D35 | **Release en une PR et une validation** (2026-12-01) : la PR de version (`scripts/bump-version.sh`) suffit ; sa fusion dans `main` crée le tag `vX.Y.Z` (`release-tag.yml`) et lance `release.yml` sur ce tag. La seule validation manuelle reste l'approbation de l'environnement `release` (relecteur obligatoire, tags `v*` seulement), qui seule donne accès à la clé de signature (D32) ; la fusion de la PR n'est **pas** cette validation (arbitrage mainteneur) | Moins d'étapes (plus de PR de version séparée ni de tag poussé à la main) sans affaiblir D32 : un jeton volé ou une fusion hâtive ne signe rien. Le lancement par `workflow_dispatch` sur le tag garde la règle « tags `v*` » de l'environnement, au lieu de l'ouvrir à `main` ; ni PAT ni GitHub App à stocker |
+| D36 | **`tokio-tungstenite` aligné sur celui d'axum** (0.29 pour axum 0.8) : client MOTU et serveur `/ws` partagent la même pile `tungstenite` ; Dependabot ignore `>= 0.30` jusqu'à ce qu'axum suive | 0.30 n'ajoutait qu'une vérification côté serveur (inutile pour notre client MOTU ; notre `/ws` passe par la 0.29 d'axum de toute façon) et une seconde pile `rand`/`sha1`/`digest` : 124 → 111 crates d'exécution, binaire plus petit, moins à auditer |
 
 ### Application écran d'accueil (iOS)
 
 - `frontend/public/` (copié tel quel dans `dist/`, donc embarqué par `rust-embed`) : `manifest.json` (`display: standalone`, `start_url: "./?simple"`, `scope: "./"`, couleurs `#121214`), icônes 192/512/maskable, `apple-touch-icon.png`, `icon.svg` (favicon). Tout est en URL **relative** (compatible sous-chemin de reverse proxy). Extension `.json` pour un `Content-Type` sûr côté `rust-embed`. Les icônes sont produites par `frontend/scripts/gen-icons.mjs` (Node seul, sans dépendance), qui régénère aussi `icon.svg`.
-- Zones sûres : `viewport-fit=cover` + barre d'état `black-translucent` ; `env(safe-area-inset-*)` (repli `0px`, donc bureau inchangé) sur TopBar (haut, côtés), vue Simple et ControlRoom (bas), bandeau hors-ligne, toasts, tiroir DSP, RoomTest.
+- Zones sûres : `viewport-fit=cover` + barre d'état `black-translucent` ; `env(safe-area-inset-*)` (repli `0px`, donc bureau inchangé) sur TopBar (haut, côtés), vue Simple et ControlRoom (bas), bandeau hors-ligne, toasts, tiroir DSP.
 - `?simple` force la vue Simple pour ce chargement sans l'écrire dans `localStorage` ; priorité : `?simple` > `localStorage` > largeur d'écran. `?embed` seul (réservé à la future vue web de l'app native, où Simple est natif) ouvre la vue Avancée pour ce chargement (non sauvegardée) et masque le bouton Simple/Avancé, le point d'état et la barre d'onglets du bas ; `?embed&simple` ouvre Simple. Logique pure dans `frontend/src/lib/launch.ts`.
 - Au retour de veille (`visibilitychange` visible, `pageshow` persisté), `store.reconnectNow()` rouvre la WebSocket immédiatement si elle n'est ni ouverte ni en cours de connexion (une seule tentative à la fois, backoff remis à zéro pour afficher « connexion » et non « hors ligne »). Si la socket paraît ouverte mais que la session est `online`/`demo` (mètres ≈ 30/s) et qu'aucun message n'arrive dans les 2 s suivant le retour au premier plan, elle est détachée sans attendre la fermeture et une nouvelle connexion est ouverte aussitôt. `manifest.json` porte `id: "./"` ; `theme_color` = couleur de la TopBar (`#16181d`), `background_color` = `#121214`.
 

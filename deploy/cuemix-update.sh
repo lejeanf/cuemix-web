@@ -60,8 +60,9 @@ CHECK_GID=65534
 # Seconds to wait for another cuemix-update to finish (--wait-lock, used by --run-request).
 LOCK_WAIT=0
 # Capabilities this updater adds to the status file ("features"): the web UI only offers
-# what the root side can do. pin = --run-request installs the tag the request file holds.
-FEATURES='"pin"'
+# what the root side can do. pin = --run-request installs the tag the request file holds;
+# check = cuemix-update-check-request.path runs a check when the web UI asks for one.
+FEATURES='"pin","check"'
 # Release tag syntax accepted from the request file and listed in the status file.
 TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 # The request file is untrusted input (written by the unprivileged web service).
@@ -877,7 +878,7 @@ do_update() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_step "Plan (dry run)"
     dry "download ${tarball} (or the .deb) and its .sha256 from ${RELEASE_BASE}/${TAG}/"
-    dry "verify sha256, unpack, and require the new binary to report ${VERSION}"
+    dry "verify the minisign signature and sha256, unpack, and require the new binary to report ${VERSION}"
     dry "keep ${BIN} as ${PREV}, install the new binary as ${NEW}, mv -f over ${BIN}"
     dry "systemctl restart ${SERVICE}; poll http://127.0.0.1:$(http_port)/api/health for ${HEALTH_TIMEOUT}s"
     dry "on failure: restore ${PREV}, restart, check health, print journal, exit ${EXIT_ROLLED_BACK}"
@@ -931,7 +932,7 @@ main() {
   fi
 }
 
-# Not when sourced (the tests call the functions above).
+# Only when executed, not when sourced.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   main "$@"
 fi

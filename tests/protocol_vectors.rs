@@ -14,8 +14,8 @@ use cuemix_web::osc::settings::OscSettings;
 use cuemix_web::plug::{PlugKind, PlugState, PlugUrls, SpeakerPlugSettings};
 use cuemix_web::power::{ChannelPower, FadeDir, PowerChannel};
 use cuemix_web::state::{
-    ChannelLabel, ClockSource, Command, DeviceInfo, Labels, MeasureState, MeasureStatus, MotuState,
-    NoticeLevel, OpticalMode, Param, SampleRate, ServerEvent, SessionInfo, Topology,
+    ChannelLabel, ClockSource, Command, DeviceInfo, Labels, MotuState, NoticeLevel, OpticalMode,
+    Param, SampleRate, ServerEvent, SessionInfo, Topology,
 };
 use serde_json::{json, Value};
 
@@ -91,19 +91,17 @@ fn command_kind(c: &Command) -> usize {
         C::ImportPreset { .. } => 3,
         C::ListPresets => 4,
         C::SetLabel { .. } => 5,
-        C::MeasureStart => 6,
-        C::MeasureStop => 7,
-        C::Power { .. } => 8,
-        C::SetSpeakerPlug { .. } => 9,
-        C::TestSpeakerPlug { .. } => 10,
-        C::SetOscSettings { .. } => 11,
-        C::SetReturnLevel { .. } => 12,
-        C::DeletePreset { .. } => 13,
-        C::RenamePreset { .. } => 14,
-        C::SetPresetInSimple { .. } => 15,
+        C::Power { .. } => 6,
+        C::SetSpeakerPlug { .. } => 7,
+        C::TestSpeakerPlug { .. } => 8,
+        C::SetOscSettings { .. } => 9,
+        C::SetReturnLevel { .. } => 10,
+        C::DeletePreset { .. } => 11,
+        C::RenamePreset { .. } => 12,
+        C::SetPresetInSimple { .. } => 13,
     }
 }
-const COMMAND_KINDS: usize = 16;
+const COMMAND_KINDS: usize = 14;
 
 fn event_kind(e: &ServerEvent) -> usize {
     use ServerEvent as E;
@@ -117,16 +115,15 @@ fn event_kind(e: &ServerEvent) -> usize {
         E::Meters { .. } => 6,
         E::MeterRaw { .. } => 7,
         E::Patch { .. } => 8,
-        E::Measure(_) => 9,
-        E::Power { .. } => 10,
-        E::SpeakerPlug { .. } => 11,
-        E::SpeakerPlugResult { .. } => 12,
-        E::OscSettings { .. } => 13,
-        E::Notice { .. } => 14,
-        E::Error { .. } => 15,
+        E::Power { .. } => 9,
+        E::SpeakerPlug { .. } => 10,
+        E::SpeakerPlugResult { .. } => 11,
+        E::OscSettings { .. } => 12,
+        E::Notice { .. } => 13,
+        E::Error { .. } => 14,
     }
 }
-const EVENT_KINDS: usize = 16;
+const EVENT_KINDS: usize = 15;
 
 /// One sample per param, each a change from the neutral state and inside its range (so the
 /// server applies it unclamped and the client can apply it as is).
@@ -295,8 +292,6 @@ fn commands() -> Vec<Command> {
             ch: 0,
             label: Some(label()),
         },
-        Command::MeasureStart,
-        Command::MeasureStop,
         Command::Power {
             channel: PowerChannel::Main,
             on: false,
@@ -371,12 +366,6 @@ fn events() -> Vec<ServerEvent> {
         ServerEvent::Patch {
             sources: vec![0, 1, 2],
         },
-        ServerEvent::Measure(MeasureStatus {
-            state: MeasureState::Idle,
-            source: vec![2, 3],
-            message: None,
-            until: None,
-        }),
         ServerEvent::Power {
             main: ChannelPower {
                 on: true,

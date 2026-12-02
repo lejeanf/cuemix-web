@@ -31,6 +31,10 @@ export interface UpdateInfo {
   version_pinning?: boolean;
   releases?: Release[];
   show_prerelease?: boolean;
+  /** The root side runs a release check on request (POST /api/update/check). */
+  check_now?: boolean;
+  /** A check request is waiting for the root side. */
+  check_pending?: boolean;
 }
 
 /** Version the classic one-click install would install, or null when nothing newer exists. */
@@ -50,6 +54,13 @@ export const UPDATE_HEADER = { 'x-cuemix-update': '1' } as const;
 /** True when the server can install a chosen version (needs the host update). */
 export function canPin(info: UpdateInfo | null): boolean {
   return !!info && info.enabled && info.version_pinning !== false && Array.isArray(info.releases);
+}
+
+/** Local date and time of an ISO timestamp; '' when missing or unreadable. */
+export function localDateTime(s: string | null | undefined, dateOnly = false): string {
+  const d = s ? new Date(s) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return dateOnly ? d.toLocaleDateString() : d.toLocaleString();
 }
 
 /** `api/...` relative to the page, so it works behind a proxy subpath. */

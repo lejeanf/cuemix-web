@@ -202,6 +202,7 @@ impl Pacer {
     }
 
     /// Number of queued parameters (excluding frames already being sent).
+    #[cfg(test)]
     pub fn queued_params(&self) -> usize {
         self.order.len()
     }

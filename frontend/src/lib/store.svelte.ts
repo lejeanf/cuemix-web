@@ -4,7 +4,7 @@ import { meterBank } from './meters';
 import { hasMk5Meters, mk5MeterLevels } from './meterMap';
 import { handleStale } from './reload';
 import { loadAdvancedTab, saveAdvancedTab, type AdvancedTab } from './advanced';
-import type { ChannelLabel, Command, DeviceInfo, EqBand, MeasureInfo, Param, OscSettings, PowerChannel, ServerEvent, SpeakerPlugSettingsIn } from './protocol';
+import type { ChannelLabel, Command, DeviceInfo, EqBand, Param, OscSettings, PowerChannel, ServerEvent, SpeakerPlugSettingsIn } from './protocol';
 import { DSP_LIMITS } from './protocol';
 import { applyEvent, applyParam, initialClientState, type ClientState } from './reducer';
 import { ParamSender } from './sender';
@@ -13,6 +13,7 @@ import { isHwMapped, isHwReadOnly, visibleTabs, type Tab } from './hwmap';
 import { S } from './strings';
 import { tabFromHash, toastTimeout } from './ui';
 import { LIVENESS_CHECK_MS, needsLivenessCheck, parseLaunchFlags, resolveSimple, shouldDropSilentSocket, shouldReconnectNow } from './launch';
+import { apiUrl } from './update';
 
 export type Link = 'offline' | 'connecting' | 'online' | 'demo';
 export type { Tab };
@@ -27,14 +28,7 @@ export const reconnectDelay = (attempt: number): number =>
 export function wsUrl(loc: Pick<Location, 'protocol' | 'host' | 'pathname'>): string {
   const scheme = loc.protocol === 'https:' ? 'wss:' : 'ws:';
   // Relative to the page so it works behind a reverse proxy subpath.
-  const base = loc.pathname.endsWith('/') ? loc.pathname : loc.pathname.replace(/[^/]*$/, '');
-  return `${scheme}//${loc.host}${base}ws`;
-}
-
-/** `/api/health` URL relative to the page (works behind a proxy subpath). */
-export function healthUrl(loc: Pick<Location, 'pathname'>): string {
-  const base = loc.pathname.endsWith('/') ? loc.pathname : loc.pathname.replace(/[^/]*$/, '');
-  return `${base}api/health`;
+  return `${scheme}//${loc.host}${apiUrl('ws', loc)}`;
 }
 
 const TABS: readonly Tab[] = ['mixer', 'input', 'output', 'reverb', 'probe'];
@@ -94,31 +88,12 @@ class Store {
       /* not remembered, still applied */
     }
   }
-  /** Room measurement state from the server (`unavailable` until it says otherwise). */
-  measure: MeasureInfo = $state({ state: 'unavailable', source: [] });
   /** The Advanced settings dialog (speaker plug, OSC, version tabs) is open. */
   advancedOpen = $state(false);
   /** The tab it shows. */
   advancedTab: AdvancedTab = $state('plug');
-  /** The room test panel is open. */
-  roomOpen = $state(false);
   /** Simple view preset picker (a sheet: recall takes a deliberate second tap). */
   presetsOpen = $state(false);
-  /** Main output EQ bands (slot 0) from before the last applied room correction, for Undo. */
-  roomUndo: EqBand[] | null = $state(null);
-  /** The room test can be offered: the server has it configured and we are connected. */
-  get roomTestAvailable(): boolean {
-    return this.measure.state !== 'unavailable';
-  }
-  /** A `measure_stop` could not be sent (socket down): sent on the next connect. */
-  private measureStopPending = false;
-  measureStart(): void {
-    this.measureStopPending = false;
-    this.sendRaw({ cmd: 'measure_start' });
-  }
-  measureStop(): void {
-    this.measureStopPending = !this.sendRaw({ cmd: 'measure_stop' });
-  }
   /** Latest raw meter frame (meter probe); not deep-reactive. */
   meterRaw: number[] | null = $state.raw(null);
   /** Output patch table read from the card (prop 5010); null = unknown. */
@@ -320,12 +295,12 @@ class Store {
   reloadWaiting = false;
   /** Any modal panel is open (edits in it must not be lost to a reload). */
   get panelOpen(): boolean {
-    return this.advancedOpen || this.roomOpen || this.presetsOpen;
+    return this.advancedOpen || this.presetsOpen;
   }
 
   async refreshVersion(): Promise<void> {
     try {
-      const r = await fetch(healthUrl(location), { cache: 'no-store' });
+      const r = await fetch(apiUrl('api/health'), { cache: 'no-store' });
       const body = (await r.json()) as { version?: unknown };
       this.version = typeof body.version === 'string' ? body.version : null;
     } catch {
@@ -366,7 +341,6 @@ class Store {
       this.socketOpen = true;
       // The server replays the patch only when it knows one: drop ours.
       this.patch = null;
-      if (this.measureStopPending) this.measureStop();
       // Re-read on every (re)connect: the server may have just been updated.
       void this.refreshVersion();
     };
@@ -406,10 +380,6 @@ class Store {
     if (ev.event === 'meters') {
       // Hot path: bypass reactive state entirely, feed the canvas loop.
       meterBank.push(ev.levels);
-      return;
-    }
-    if (ev.event === 'measure') {
-      this.measure = { state: ev.state, source: [...(ev.source ?? [])], message: ev.message, until: ev.until };
       return;
     }
     applyEvent(this.c, ev);

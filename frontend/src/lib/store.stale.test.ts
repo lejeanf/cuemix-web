@@ -18,7 +18,7 @@ describe('stale tab reload wiring', () => {
     store.buildVersion = '0.6.0';
     store.version = null;
     store.reloadWaiting = false;
-    store.advancedOpen = store.roomOpen = false;
+    store.advancedOpen = false;
     store.c.toasts.length = 0;
   });
   afterEach(() => vi.unstubAllGlobals());

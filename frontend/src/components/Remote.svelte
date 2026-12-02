@@ -3,7 +3,7 @@
   import { canKeepAwake, holdScreenAwake, loadKeepAwake, saveKeepAwake } from '../lib/wakelock';
   import { S } from '../lib/strings';
   import { TRIM_MIN_DB } from '../lib/protocol';
-  import { formatDb, volKnobFromNorm, volKnobToNorm } from '../lib/fader';
+  import { VOL_CURVE as curve, dbText, formatDb } from '../lib/fader';
   import { METER_SLOT } from '../lib/meterMap';
   import { powerView, type PowerView } from '../lib/power';
   import Knob from './Knob.svelte';
@@ -17,9 +17,6 @@
   const phones = $derived(cr?.phones_db ?? TRIM_MIN_DB);
   const off = $derived(!store.ready);
   const session = $derived(store.c.session);
-  const dbText = (v: number) => `${formatDb(v, 0)} dB`;
-  /** Same curve as the sliders (most travel near listening levels), 1 dB per key or swipe. */
-  const curve = { toNorm: (v: number) => volKnobToNorm(v, TRIM_MIN_DB), fromNorm: (n: number) => volKnobFromNorm(n, TRIM_MIN_DB) };
 
   // Knob size follows the width so both knob + meter blocks fit side by side.
   const GAP = 10; // between the two cards
@@ -98,8 +95,7 @@
     v.fading === 'out' ? S.fadingOut : v.plug === 'warming' ? S.simple.warmingUp(warmLeft) : v.fading === 'in' ? S.fadingIn : v.on ? S.powerOn : S.powerOff;
 
   // The whole card is the drag surface of its knob.
-  let mainCard = $state<HTMLElement | null>(null);
-  let phonesCard = $state<HTMLElement | null>(null);
+  let cards = $state<Record<Ch, HTMLElement | null>>({ main: null, phones: null });
 
   $effect(() => {
     if (store.ready) store.listPresets();
@@ -147,64 +143,41 @@
   </button>
 {/snippet}
 
+{#snippet card(ch: Ch, name: string, live: number, v: PowerView, kind: 'monitor' | 'phones', slot: number)}
+  <section class="card" aria-label="{name} volume" bind:this={cards[ch]}>
+    <div class="blk">
+      <Knob
+        value={knobValue(ch, v, live)}
+        ghost={isOff(v)}
+        min={TRIM_MIN_DB}
+        max={0}
+        step={1}
+        keyStep={1}
+        {curve}
+        label={name}
+        ariaLabel="{name} level"
+        {size}
+        {travel}
+        format={levelText(v)}
+        disabled={off}
+        surface={cards[ch]}
+        onchange={(x, f) => turn(ch, v, x, f)}
+      />
+      <div class="km" style:height="{size}px" aria-hidden="true">
+        <Meter index={METER_SLOT.output(slot)} label="{ch === 'main' ? 'Main' : 'Phones'} L meter" />
+        <Meter index={METER_SLOT.output(slot + 1)} label="{ch === 'main' ? 'Main' : 'Phones'} R meter" />
+      </div>
+    </div>
+    <!-- Always there (empty when on) so the button below never jumps. -->
+    <p class="ret" aria-live="polite">{returnText(ch, v)}</p>
+    {@render power(v, kind)}
+  </section>
+{/snippet}
+
 <div class="remote" bind:clientWidth={width}>
   <div class="pair" class:stacked>
-    <section class="card" aria-label="{S.monitor} volume" bind:this={mainCard}>
-      <div class="blk">
-        <Knob
-          value={knobValue('main', mainPower, main)}
-          ghost={isOff(mainPower)}
-          min={TRIM_MIN_DB}
-          max={0}
-          step={1}
-          keyStep={1}
-          {curve}
-          label={S.monitor}
-          ariaLabel="{S.monitor} level"
-          {size}
-          {travel}
-          format={levelText(mainPower)}
-          disabled={off}
-          surface={mainCard}
-          onchange={(v, f) => turn('main', mainPower, v, f)}
-        />
-        <div class="km" style:height="{size}px" aria-hidden="true">
-          <Meter index={METER_SLOT.output(0)} label="Main L meter" />
-          <Meter index={METER_SLOT.output(1)} label="Main R meter" />
-        </div>
-      </div>
-      <!-- Always there (empty when on) so the button below never jumps. -->
-      <p class="ret" aria-live="polite">{returnText('main', mainPower)}</p>
-      {@render power(mainPower, 'monitor')}
-    </section>
-    <section class="card" aria-label="{S.phones} volume" bind:this={phonesCard}>
-      <div class="blk">
-        <Knob
-          value={knobValue('phones', phonesPower, phones)}
-          ghost={isOff(phonesPower)}
-          min={TRIM_MIN_DB}
-          max={0}
-          step={1}
-          keyStep={1}
-          {curve}
-          label={S.phones}
-          ariaLabel="{S.phones} level"
-          {size}
-          {travel}
-          format={levelText(phonesPower)}
-          disabled={off}
-          surface={phonesCard}
-          onchange={(v, f) => turn('phones', phonesPower, v, f)}
-        />
-        <div class="km" style:height="{size}px" aria-hidden="true">
-          <Meter index={METER_SLOT.output(10)} label="Phones L meter" />
-          <Meter index={METER_SLOT.output(11)} label="Phones R meter" />
-        </div>
-      </div>
-      <!-- Always there (empty when on) so the button below never jumps. -->
-      <p class="ret" aria-live="polite">{returnText('phones', phonesPower)}</p>
-      {@render power(phonesPower, 'phones')}
-    </section>
+    {@render card('main', S.monitor, main, mainPower, 'monitor', 0)}
+    {@render card('phones', S.phones, phones, phonesPower, 'phones', 10)}
   </div>
 
   {#if store.simplePresets.length || session.active_preset}
@@ -221,10 +194,6 @@
     <button class="awake" role="switch" aria-checked={keepAwake} onclick={toggleAwake}>
       <span class="sw" aria-hidden="true"></span>{S.simple.keepAwake}
     </button>
-  {/if}
-
-  {#if store.roomTestAvailable}
-    <button class="room" disabled={off} onclick={() => (store.roomOpen = true)}>{S.roomTest}</button>
   {/if}
 </div>
 
@@ -490,18 +459,6 @@
   .awake[aria-checked='true'] .sw::after {
     transform: translateX(16px);
     background: var(--on-accent);
-  }
-  .room {
-    align-self: center;
-    min-height: 40px;
-    padding: 0 16px;
-    font-size: 14px;
-    background: var(--bg-alt);
-    color: var(--text-dim);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    cursor: pointer;
-    touch-action: manipulation;
   }
   button:disabled {
     opacity: 0.45;
