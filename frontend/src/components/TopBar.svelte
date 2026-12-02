@@ -10,7 +10,6 @@
   let { children, phoneTabs = true }: { children?: Snippet; phoneTabs?: boolean } = $props();
 
   let root: HTMLElement;
-  let moreBtn = $state<HTMLButtonElement>();
   let open = $state<'' | 'presets' | 'clock'>('');
   let newName = $state('');
 
@@ -227,7 +226,7 @@
   </div>
   {/if}
 
-  <button class="btn more" data-more-menu bind:this={moreBtn} aria-haspopup="dialog" aria-expanded={store.advancedOpen} aria-label={S.advanced.title} title={S.advanced.title} onclick={() => store.openAdvanced()}>⋯</button>
+  <button class="btn more" data-more-menu aria-haspopup="dialog" aria-expanded={store.advancedOpen} aria-label={S.advanced.title} title={S.advanced.title} onclick={() => store.openAdvanced()}>⋯</button>
 
   {#if !store.embed}
   <!-- One button, always at the same place and width: it names the view it switches to. -->
@@ -359,15 +358,13 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
     padding: 2px 4px 2px 8px;
     border-radius: 4px;
   }
   li.active {
     background: var(--row-active);
-  }
-  li {
-    flex-wrap: wrap;
-    gap: 4px;
   }
   .pn {
     flex: 1;
