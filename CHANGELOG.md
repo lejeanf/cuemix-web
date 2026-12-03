@@ -12,6 +12,8 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-03
+
 ### Added
 - "Check for updates" button (circular arrow) next to the version at the bottom right: asks the
   server for a release check now instead of waiting for the hourly timer. It spins while the
