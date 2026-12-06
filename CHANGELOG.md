@@ -12,6 +12,11 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Changed
+- CI: each PR update or merge shows one workflow run. The security scans are called from `ci.yml`
+  (they keep their weekly run), and the release tag is now CI's last job, run only after *CI passed*
+  (`release-tag.yml` is removed). The release approval is unchanged.
+
 ## [0.10.0] - 2026-12-03
 
 ### Added
@@ -29,7 +34,7 @@ need attention. Preset files carry `schema_version`; see
 - Releases take one PR and one approval (`docs/RELEASING.md`):
   - `scripts/bump-version.sh X.Y.Z` prepares the version bump and the CHANGELOG section.
   - Merging that PR into `main` tags `vX.Y.Z` and starts the release workflow
-    (`release-tag.yml`).
+    (the release-tag job of CI).
   - The maintainer's approval of the `release` environment still gates signing.
 - CI checks on every PR that the version agrees in `Cargo.toml`, `Cargo.lock`,
   `frontend/package.json` and `frontend/package-lock.json`, with a dated CHANGELOG section.

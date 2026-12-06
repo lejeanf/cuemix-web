@@ -29,7 +29,7 @@ release be published.
 2. **Merge the PR** once CI is green. CI's `One version everywhere` step
    (`scripts/check-version.sh`) fails a bump that misses a file or the CHANGELOG section.
 
-3. **Approve the release.** On the merge, `release-tag.yml` tags the merge commit
+3. **Approve the release.** On the merge, CI's *Tag and start the release* job (it needs *CI passed*, so it runs only once every CI job on that commit succeeded) tags the merge commit
    `vX.Y.Z` and starts `release.yml` on that tag. The release workflow builds everything,
    then stops at **Sign release files** and waits for the `release` environment approval
    (GitHub sends the reviewer a notification). Open the run under **Actions → Release**,
@@ -55,7 +55,7 @@ in step 3 stays the maintainer's single manual validation.
 | Where | Check |
 |---|---|
 | CI on every PR (`ci.yml`) | `scripts/check-version.sh`: Cargo.toml = Cargo.lock = package.json = package-lock.json, a dated CHANGELOG section for that version, `deploy/min-version` ≤ version |
-| `release-tag.yml` (push to `main` touching `Cargo.toml`) | the same checks; does nothing if `vX.Y.Z` already exists; refuses a version older than the newest `v*` tag |
+| `ci.yml` release-tag job (push to `main` changing `Cargo.toml`, after *CI passed*) | the same checks; does nothing if `vX.Y.Z` already exists; refuses a version older than the newest `v*` tag |
 | `release.yml` preflight | the same checks plus tag = version; refuses a tag that already has a GitHub Release |
 | `release.yml` sign | every signature verifies against `deploy/minisign.pub` with the trusted comment `cuemix-web <file name>` |
 | `release.yml` publish | refuses again if a release with that tag appeared while the run waited for approval |
@@ -71,11 +71,11 @@ version can never point at other code.
   read-only token. Merging a PR is not enough to sign anything, and `GITHUB_TOKEN` cannot
   approve a deployment.
 - **Tag, then dispatch.** A tag created with `GITHUB_TOKEN` does not start other workflows.
-  `workflow_dispatch` is the documented exception, so `release-tag.yml` starts
+  `workflow_dispatch` is the documented exception, so CI's release-tag job starts
   `release.yml` explicitly on the new tag. The release run's ref is `refs/tags/vX.Y.Z`,
   exactly as for a tag pushed by hand, so the environment's "tags `v*` only" policy did
   not have to be widened to `main`.
-- **Least privilege.** `release-tag.yml` has `contents: write` (create the tag) and
+- **Least privilege.** The release-tag job of `ci.yml` has `contents: write` (create the tag) and
   `actions: write` (start the release). It runs no npm or cargo code: only the
   repository's own shell script, `node` to read JSON, and `gh`. In `release.yml`, the
   jobs that run third-party build code keep a read-only token. Only `publish` can write
@@ -87,7 +87,7 @@ version can never point at other code.
 ## Other ways to release
 
 - **Push a tag by hand** (`git tag -a v0.9.1 -m "cuemix-web v0.9.1" && git push origin v0.9.1`)
-  still starts `release.yml` directly. `release-tag.yml` then sees the tag and does nothing.
+  still starts `release.yml` directly. the release-tag job then sees the tag and does nothing.
 - **Re-start a release** whose run failed before publishing (the tag exists, no release):
   **Actions → Release → Run workflow**, "Use workflow from" = the tag, or
   `gh workflow run release.yml --ref vX.Y.Z`. A tag that already has a release is refused.
