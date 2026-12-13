@@ -35,20 +35,20 @@ release be published.
    (GitHub sends the reviewer a notification). Open the run under **Actions → Release**,
    check the tag and the build, and click **Review deployments → Approve**. The files are
    then signed, checked against `deploy/minisign.pub`, and published. The Docker image is
-   pushed without waiting for the approval, as before.
+   pushed without waiting for the approval.
 
    A version containing `-` (for example `1.0.0-rc.1`) is published as a **pre-release**
    and does not move the Docker `latest` tag.
 
-### When an agent prepares the release
+### Preparing the bump PR
 
-When the maintainer says "publish X.Y.Z", the agent does steps 1 and 2:
+Preparing a release covers steps 1 and 2 only:
 - run `scripts/bump-version.sh`;
 - check that the `[Unreleased]` notes describe the release;
 - open the PR and resolve any merge conflicts.
 
-The agent never pushes tags and never approves the `release` environment. The approval
-in step 3 stays the maintainer's single manual validation.
+Tags are never pushed by hand and the `release` environment is approved only by the
+maintainer: the approval in step 3 is the single manual validation.
 
 ## What the pipeline checks
 
