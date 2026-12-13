@@ -33,5 +33,4 @@ Thumbs.db
 .idea/
 *.swp
 
-# --- Claude Code local worktrees & settings ---
 .claude/
