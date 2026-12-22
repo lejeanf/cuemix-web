@@ -191,8 +191,18 @@ MotuState
   Phones). La requête part dans une tâche, jamais dans la boucle : sa réponse revient comme
   message interne (`Internal`), numérotée — une réponse périmée (annulée entre-temps) est ignorée.
   Un `set_speaker_plug` est validé, **contrôlé par la barrière** (tâche), écrit dans
-  `speaker-plug.json` puis diffusé ; l'état de la prise (`off|on|warming|error|unknown`) est celui
-  de nos propres requêtes (la prise n'est pas interrogée).
+  `speaker-plug.json` puis diffusé.
+* **État réel de la prise** : le relais est relu toutes les 10 s et à la demande
+  (`refresh_speaker_plug`, `GET /api/v1/summary?fresh=true`), avec l'adresse d'état du type de
+  prise (`Switch.GetStatus`, `/relay/N`, `cm?cmnd=Power`) ; `custom` n'en a pas, son état reste
+  celui des requêtes envoyées. Les demandes simultanées partagent une lecture, deux lectures sont
+  espacées d'au moins 1 s, et une lecture attend au plus 2 s (ou `timeout_ms` s'il est plus court).
+  Aucune lecture n'est lancée pendant une séquence, un fondu de Main, un test ou une requête de
+  marche/arrêt, et une réponse dépassée par l'un d'eux est ignorée. Une prise muette vaut
+  `unknown`, jamais `off`. Relais lu éteint : `main.on` est faux même si le niveau est resté haut,
+  `return_db` est ce niveau, et la lecture ne touche ni au volume ni à la prise. Un « Marche » suit
+  alors la séquence normale ; un `set_return_level` met le niveau au minimum et retient la valeur
+  choisie. Relais rallumé au mur : `main.on` suit de nouveau le niveau.
 * **Liaison MOTU** (D29) : le fondu tourne dans tous les modes (la démo reste utilisable), mais la prise
   n'est commandée, et un niveau n'est mémorisé (et écrit dans `power.json`), que si la liaison est `Online`
   **et** l'état lu sur la carte (`Synced`). Quand la liaison quitte `Online`, les fondus et la séquence de la
@@ -249,6 +259,7 @@ Client → serveur (`Command`, tag `cmd`) :
 {"cmd":"set_return_level","channel":"phones","db":-24}
 {"cmd":"set_speaker_plug","settings":{"enabled":true,"kind":"shelly_rpc","host":"plug.example","switch_id":0,"on_url":"","off_url":"","username":"","password":"…","warmup_ms":2000,"off_delay_ms":300,"timeout_ms":2000}}
 {"cmd":"test_speaker_plug","on":true}
+{"cmd":"refresh_speaker_plug"}
 {"cmd":"set_osc_settings","settings":{"listen":"0.0.0.0:8000","targets":["192.0.2.20:9000","ipad.local:9000"]}}
 ```
 
@@ -358,6 +369,10 @@ accepté) et répondent avec `Cache-Control: no-store`.
 
 `db` = dB entiers `-100..0` ; `on`, `fading`, `plug`, `return_db` comme l'événement `power` (`return_db` : dB entiers vers lesquels un « Marche » ramène le canal tant qu'il est éteint ou en fondu de sortie — le niveau mémorisé, sinon −70 dB ; `null` quand il est allumé ou en fondu d'entrée ; absent des serveurs antérieurs) ; `motu.status` ∈
 `online`/`connecting`/`demo` ; `model` / `firmware` = `null` sans appareil identifié.
+
+`GET /api/v1/summary` répond tout de suite avec le dernier état connu. `?fresh=true` relit d'abord le
+relais de la prise (3 s au plus, écart entre lectures compris), même forme de réponse ; un serveur
+antérieur ignore le paramètre.
 
 `POST /api/v1/command` — corps JSON = **la même `Command` que `/ws`**, limitée à
 `{"cmd":"set","param":"main_vol","db":-12}`, `{"cmd":"set","param":"phones_vol","db":-30}`,

@@ -175,6 +175,7 @@ enum Request {
     Initial(oneshot::Sender<Vec<ServerEvent>>),
     /// From the OSC bridge: register the channel `OscApply` goes to.
     OscAttach(mpsc::Sender<OscApply>),
+    RefreshPlug(oneshot::Sender<()>),
     /// `GET /api/v1/summary`.
     Summary(oneshot::Sender<Summary>),
     /// `POST /api/v1/command`: runs like a client command, but the outcome goes back to the
@@ -280,6 +281,10 @@ impl EngineHandle {
         self.ask(Request::Summary).await
     }
 
+    pub async fn refresh_plug(&self) -> Result<(), EngineClosed> {
+        self.ask(Request::RefreshPlug).await
+    }
+
     /// Short-API command (`POST /api/v1/command`): the real outcome, not an event.
     pub async fn api_command(
         &self,
@@ -350,6 +355,10 @@ enum Internal {
         origin: Origin,
         on: bool,
         result: Result<String, String>,
+    },
+    Read {
+        generation: u64,
+        result: Result<Option<bool>, String>,
     },
     /// Fence check of settings being saved.
     Checked {
@@ -539,7 +548,7 @@ impl Engine {
                         let _ = reply.send(self.on_api(command).await);
                     }
                     Some(Request::OscAttach(tx)) => self.on_osc_attach(tx),
-                    // Every handle dropped: shut down.
+                    Some(Request::RefreshPlug(reply)) => self.refresh_plug(Some(reply)),
                     None => break,
                 },
                 Some(ev) = device.recv() => self.on_device(ev),
@@ -837,7 +846,6 @@ impl Engine {
     }
 
     async fn on_command(&mut self, origin: Origin, command: Command) {
-        // Last line of defence: whatever the entry point (WebSocket, HTTP API, OSC) already did.
         if let Err(e) = command.validate() {
             return self.reply_error(origin, e);
         }
@@ -846,11 +854,11 @@ impl Engine {
             Command::SetReturnLevel { channel, db } => self.on_return_level(channel, db),
             Command::SetSpeakerPlug { settings } => self.on_set_speaker_plug(origin, settings),
             Command::TestSpeakerPlug { on } => self.on_test_speaker_plug(origin, on),
+            Command::RefreshSpeakerPlug => self.refresh_plug(None),
             Command::SetOscSettings { settings } => self.on_set_osc_settings(origin, settings),
             Command::Set(param) => {
                 let result =
                     crate::state::check_writable(&param).and_then(|()| self.state.apply(&param));
-                // A volume set by a client (not by the fade) takes control of the knob.
                 if result.is_ok() {
                     if let Some(channel) = volume_channel(&param) {
                         self.user_moved(channel);
@@ -878,7 +886,6 @@ impl Engine {
             Command::SetPresetInSimple { name, show } => {
                 self.on_preset_in_simple(origin, &name, show).await
             }
-            // Explicit request: re-read the directory and refresh the cache.
             Command::ListPresets => match self.store.list().await {
                 Ok(names) => {
                     self.preset_names = names;
@@ -900,7 +907,6 @@ impl Engine {
                     None => self.labels.channels.remove(&ch),
                 };
                 if let Err(e) = presets::save_labels(&self.labels_file, &self.labels).await {
-                    // Keep memory and disk consistent: roll back.
                     match previous {
                         Some(p) => self.labels.channels.insert(ch, p),
                         None => self.labels.channels.remove(&ch),

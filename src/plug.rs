@@ -141,15 +141,12 @@ impl Default for SpeakerPlugSettings {
     }
 }
 
-/// What the engine last learned about the plug (it is never polled).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlugState {
     Off,
     On,
-    /// Switch-on requested, speakers warming up.
     Warming,
-    /// The last request failed.
     Error,
     #[default]
     Unknown,
@@ -460,7 +457,6 @@ pub fn parse_url(url: &str) -> Result<Target, String> {
     })
 }
 
-/// The on/off URLs of a plug (the contract shared with the web side).
 pub fn build_urls(s: &SpeakerPlugSettings) -> Result<PlugUrls, String> {
     if s.switch_id > SWITCH_ID_MAX {
         return Err(format!("switch id must be 0-{SWITCH_ID_MAX}"));
@@ -562,6 +558,41 @@ fn www_authenticate(buf: &[u8]) -> Vec<String> {
         .collect()
 }
 
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|line| {
+        let (n, v) = line.split_once(':')?;
+        n.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+fn dechunk(mut rest: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let end = rest.windows(2).position(|w| w == b"\r\n")?;
+        let size = std::str::from_utf8(rest.get(..end)?).ok()?;
+        let size = usize::from_str_radix(size.split(';').next()?.trim(), 16).ok()?;
+        if size == 0 {
+            return Some(out);
+        }
+        let data = rest.get(end + 2..)?;
+        out.extend_from_slice(data.get(..size)?);
+        rest = data.get(size + 2..)?;
+    }
+}
+
+fn body_of(buf: &[u8], closed: bool) -> Option<Vec<u8>> {
+    let split = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(buf.get(..split)?);
+    let body = buf.get(split + 4..)?;
+    if header_value(&head, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+        return dechunk(body);
+    }
+    match header_value(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
+        Some(n) => body.get(..n).map(<[u8]>::to_vec),
+        None => closed.then(|| body.to_vec()),
+    }
+}
+
 /// Status code of an HTTP/1.x answer (only its first line is read).
 fn parse_status(buf: &[u8]) -> Result<u16, String> {
     let line_end = buf
@@ -580,29 +611,30 @@ fn parse_status(buf: &[u8]) -> Result<u16, String> {
     }
 }
 
-/// `GET url`: `Ok(status)` for a 2xx answer, an explanation otherwise. Plain HTTP, no redirect,
-/// body ignored, fenced, `timeout` for everything (name lookup included).
 pub async fn http_get(url: &str, timeout: Duration) -> Result<u16, String> {
     http_get_auth(url, None, timeout).await
 }
 
-/// [`http_get`] that answers a `401` challenge once with `creds` (a second request, on a new
-/// connection, to the same URL). Without `creds` a `401` is an error.
 pub async fn http_get_auth(
     url: &str,
     creds: Option<auth::Credentials<'_>>,
     timeout: Duration,
 ) -> Result<u16, String> {
-    tokio::time::timeout(timeout, http_get_inner(url, creds))
+    tokio::time::timeout(timeout, http_get_inner(url, creds, false))
         .await
         .map_err(|_| "no answer (timeout)".to_owned())?
+        .map(|(status, _)| status)
 }
 
-async fn http_get_inner(url: &str, creds: Option<auth::Credentials<'_>>) -> Result<u16, String> {
+async fn http_get_inner(
+    url: &str,
+    creds: Option<auth::Credentials<'_>>,
+    want_body: bool,
+) -> Result<(u16, Vec<u8>), String> {
     let t = parse_url(url)?;
-    let (status, head) = request_once(&t, None).await?;
+    let (status, head) = request_once(&t, None, want_body).await?;
     if status != 401 {
-        return judge(status);
+        return judge(status).map(|s| (s, head));
     }
     let Some(creds) = creds else {
         return Err("HTTP 401 (the plug needs a user name and password)".into());
@@ -611,13 +643,12 @@ async fn http_get_inner(url: &str, creds: Option<auth::Credentials<'_>>) -> Resu
     let cnonce = auth::new_cnonce().map_err(|e| format!("HTTP 401: {e}"))?;
     let header = auth::authorization(&challenges, &creds, &t.path, &cnonce)
         .map_err(|e| format!("HTTP 401: {e}"))?;
-    match request_once(&t, Some(&header)).await? {
+    match request_once(&t, Some(&header), want_body).await? {
         (401, _) => Err("HTTP 401 (wrong user name or password)".into()),
-        (status, _) => judge(status),
+        (status, answer) => judge(status).map(|s| (s, answer)),
     }
 }
 
-/// `Ok` for 2xx, an explanation otherwise.
 fn judge(status: u16) -> Result<u16, String> {
     if (200..300).contains(&status) {
         Ok(status)
@@ -628,9 +659,11 @@ fn judge(status: u16) -> Result<u16, String> {
     }
 }
 
-/// One `GET` on a fresh connection: the status and the bytes read (status line and headers).
-async fn request_once(t: &Target, authorization: Option<&str>) -> Result<(u16, Vec<u8>), String> {
-    // Belt and braces: nothing but visible ASCII may reach the hand-written request.
+async fn request_once(
+    t: &Target,
+    authorization: Option<&str>,
+    want_body: bool,
+) -> Result<(u16, Vec<u8>), String> {
     if !t
         .path
         .bytes()
@@ -652,8 +685,6 @@ async fn request_once(t: &Target, authorization: Option<&str>) -> Result<(u16, V
         }
     }
     let mut stream = stream.ok_or_else(|| format!("cannot connect: {last}"))?;
-    // The header value is built from text refused if it holds control characters; checked
-    // again here.
     let auth_line = match authorization {
         Some(h) if h.chars().any(char::is_control) => {
             return Err("credentials contain characters that cannot be sent".into())
@@ -673,7 +704,14 @@ async fn request_once(t: &Target, authorization: Option<&str>) -> Result<(u16, V
         .map_err(|e| format!("cannot send the request: {e}"))?;
     let mut buf: Vec<u8> = Vec::with_capacity(512);
     let mut chunk = [0u8; 1024];
-    while buf.len() < MAX_RESPONSE_BYTES && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    let complete = |buf: &[u8]| {
+        if want_body {
+            body_of(buf, false).is_some()
+        } else {
+            buf.windows(4).any(|w| w == b"\r\n\r\n")
+        }
+    };
+    while buf.len() < MAX_RESPONSE_BYTES && !complete(&buf) {
         let n = stream
             .read(&mut chunk)
             .await
@@ -687,7 +725,6 @@ async fn request_once(t: &Target, authorization: Option<&str>) -> Result<(u16, V
     Ok((parse_status(&buf)?, buf))
 }
 
-/// Switch the plug: `Ok("HTTP 200")` or the reason it failed.
 pub async fn send_switch(settings: &SpeakerPlugSettings, on: bool) -> Result<String, String> {
     let urls = build_urls(settings)?;
     let url = if on { &urls.on } else { &urls.off };
@@ -700,18 +737,65 @@ pub async fn send_switch(settings: &SpeakerPlugSettings, on: bool) -> Result<Str
     Ok(format!("HTTP {status}"))
 }
 
-/// Boxed future of a plug request.
-pub type PlugFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+const STATUS_TIMEOUT_MS_MAX: u32 = 2000;
 
-/// How the engine reaches the plug (real HTTP, or a fake in tests).
-pub trait PlugTransport: Send + Sync + std::fmt::Debug + 'static {
-    /// Switch the plug on or off (fence enforced).
-    fn send(&self, settings: SpeakerPlugSettings, on: bool) -> PlugFuture<Result<String, String>>;
-    /// Fence check done when settings are saved.
-    fn check(&self, settings: SpeakerPlugSettings) -> PlugFuture<Result<(), String>>;
+pub fn status_url(s: &SpeakerPlugSettings) -> Option<String> {
+    if s.kind == PlugKind::Custom || build_urls(s).is_err() {
+        return None;
+    }
+    let (h, n) = (&s.host, s.switch_id);
+    match s.kind {
+        PlugKind::ShellyRpc => Some(format!("http://{h}/rpc/Switch.GetStatus?id={n}")),
+        PlugKind::ShellyGen1 => Some(format!("http://{h}/relay/{n}")),
+        PlugKind::Tasmota if n == 0 => Some(format!("http://{h}/cm?cmnd=Power")),
+        PlugKind::Tasmota => Some(format!("http://{h}/cm?cmnd=Power{}", u16::from(n) + 1)),
+        PlugKind::Custom => None,
+    }
 }
 
-/// The real transport: plain HTTP, fenced.
+pub fn relay_in(s: &SpeakerPlugSettings, body: &[u8]) -> Option<bool> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    match s.kind {
+        PlugKind::ShellyRpc => v.get("output")?.as_bool(),
+        PlugKind::ShellyGen1 => v.get("ison")?.as_bool(),
+        PlugKind::Tasmota => {
+            let numbered = format!("POWER{}", u16::from(s.switch_id) + 1);
+            let plain = (s.switch_id == 0).then(|| v.get("POWER")).flatten();
+            match v.get(numbered).or(plain)?.as_str()? {
+                "ON" => Some(true),
+                "OFF" => Some(false),
+                _ => None,
+            }
+        }
+        PlugKind::Custom => None,
+    }
+}
+
+pub async fn read_switch(settings: &SpeakerPlugSettings) -> Result<Option<bool>, String> {
+    let Some(url) = status_url(settings) else {
+        return Ok(None);
+    };
+    let timeout = Duration::from_millis(u64::from(settings.timeout_ms.min(STATUS_TIMEOUT_MS_MAX)));
+    let request = http_get_inner(&url, settings.credentials(), true);
+    let (_, answer) = tokio::time::timeout(timeout, request)
+        .await
+        .map_err(|_| "no answer (timeout)".to_owned())??;
+    body_of(&answer, true)
+        .and_then(|body| relay_in(settings, &body))
+        .map(Some)
+        .ok_or_else(|| "the answer does not give the relay state".to_owned())
+}
+
+pub type PlugFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+pub trait PlugTransport: Send + Sync + std::fmt::Debug + 'static {
+    fn send(&self, settings: SpeakerPlugSettings, on: bool) -> PlugFuture<Result<String, String>>;
+    fn check(&self, settings: SpeakerPlugSettings) -> PlugFuture<Result<(), String>>;
+    fn read(&self, _: SpeakerPlugSettings) -> PlugFuture<Result<Option<bool>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HttpPlug;
 
@@ -722,6 +806,10 @@ impl PlugTransport for HttpPlug {
 
     fn check(&self, settings: SpeakerPlugSettings) -> PlugFuture<Result<(), String>> {
         Box::pin(async move { check_fence(&settings).await })
+    }
+
+    fn read(&self, settings: SpeakerPlugSettings) -> PlugFuture<Result<Option<bool>, String>> {
+        Box::pin(async move { read_switch(&settings).await })
     }
 }
 
@@ -1026,6 +1114,120 @@ mod tests {
         // Fenced: a public address is never contacted.
         let err = http_get("http://8.8.8.8/x", T).await.unwrap_err();
         assert!(err.contains("not on the local network"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_relay_state_is_read_in_every_dialect() {
+        let cases: [(PlugKind, u8, &str, &str, Option<bool>); 9] = [
+            (
+                PlugKind::ShellyRpc,
+                1,
+                "/rpc/Switch.GetStatus?id=1",
+                r#"{"id":1,"output":false}"#,
+                Some(false),
+            ),
+            (
+                PlugKind::ShellyGen1,
+                0,
+                "/relay/0",
+                r#"{"ison":true}"#,
+                Some(true),
+            ),
+            (
+                PlugKind::Tasmota,
+                0,
+                "/cm?cmnd=Power",
+                r#"{"POWER":"ON"}"#,
+                Some(true),
+            ),
+            (
+                PlugKind::Tasmota,
+                0,
+                "/cm?cmnd=Power",
+                r#"{"POWER1":"OFF"}"#,
+                Some(false),
+            ),
+            (
+                PlugKind::Tasmota,
+                1,
+                "/cm?cmnd=Power2",
+                r#"{"POWER2":"ON"}"#,
+                Some(true),
+            ),
+            (
+                PlugKind::Tasmota,
+                1,
+                "/cm?cmnd=Power2",
+                r#"{"POWER":"ON"}"#,
+                None,
+            ),
+            (
+                PlugKind::Tasmota,
+                0,
+                "/cm?cmnd=Power",
+                r#"{"POWER":"?"}"#,
+                None,
+            ),
+            (
+                PlugKind::ShellyRpc,
+                0,
+                "/rpc/Switch.GetStatus?id=0",
+                r#"{"ison":true}"#,
+                None,
+            ),
+            (PlugKind::ShellyGen1, 0, "/relay/0", "nonsense", None),
+        ];
+        for (kind, switch_id, path, body, expected) in cases {
+            for chunked in [false, true] {
+                let reply = if chunked {
+                    let (a, b) = body.split_at(body.len() / 2);
+                    format!(
+                        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\n\r\n",
+                        a.len(),
+                        b.len()
+                    )
+                } else {
+                    format!("HTTP/1.1 200 OK\r\n\r\n{body}")
+                };
+                let (addr, mut rx) = serve(reply.into_bytes(), Duration::ZERO).await;
+                let s = SpeakerPlugSettings {
+                    enabled: true,
+                    kind,
+                    host: format!("127.0.0.1:{}", addr.port()),
+                    switch_id,
+                    ..SpeakerPlugSettings::default()
+                };
+                let got = read_switch(&s).await;
+                assert_eq!(got.ok().flatten(), expected, "{body} chunked={chunked}");
+                let request = rx.recv().await.unwrap();
+                assert!(
+                    request.starts_with(&format!("GET {path} HTTP/1.1\r\n")),
+                    "{request}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_answers_the_digest_challenge() {
+        const STATE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"output\":true}";
+        let (addr, mut rx) = serve_seq(vec![SHELLY_401, STATE]).await;
+        let s = SpeakerPlugSettings {
+            enabled: true,
+            host: format!("127.0.0.1:{}", addr.port()),
+            password: Some("s3cret".into()),
+            ..SpeakerPlugSettings::default()
+        };
+        assert_eq!(read_switch(&s).await, Ok(Some(true)));
+        rx.recv().await.unwrap();
+        assert!(header(&rx.recv().await.unwrap(), "authorization").is_some());
+        let custom = SpeakerPlugSettings {
+            kind: PlugKind::Custom,
+            on_url: "http://127.0.0.1/on".into(),
+            off_url: "http://127.0.0.1/off".into(),
+            ..s
+        };
+        assert_eq!(read_switch(&custom).await, Ok(None));
     }
 
     #[tokio::test]

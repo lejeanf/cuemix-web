@@ -99,9 +99,10 @@ fn command_kind(c: &Command) -> usize {
         C::DeletePreset { .. } => 11,
         C::RenamePreset { .. } => 12,
         C::SetPresetInSimple { .. } => 13,
+        C::RefreshSpeakerPlug => 14,
     }
 }
-const COMMAND_KINDS: usize = 14;
+const COMMAND_KINDS: usize = 15;
 
 fn event_kind(e: &ServerEvent) -> usize {
     use ServerEvent as E;
@@ -316,6 +317,7 @@ fn commands() -> Vec<Command> {
             name: "Studio".into(),
             show: false,
         },
+        Command::RefreshSpeakerPlug,
     ]
 }
 

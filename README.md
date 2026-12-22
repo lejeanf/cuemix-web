@@ -230,6 +230,7 @@ Endpoint `/ws`. Indices are **0-based** in JSON, and values use the native units
 {"cmd":"set_preset_in_simple","name":"live","show":false}
 {"cmd":"power","channel":"main","on":false}
 {"cmd":"set_return_level","channel":"main","db":-18}
+{"cmd":"refresh_speaker_plug"}
 {"cmd":"set_label","ch":2,"label":{"name":"Vox","color":"#06B6D4"}}
 ```
 
@@ -247,6 +248,8 @@ On connection the server sends `snapshot`, `labels`, `presets`, `power`, `speake
 ```
 
 `meters` is limited to 60 per second per client. Incoming messages are capped at 256 KiB. `import_preset` stores the JSON it carries (the preset file format, any readable version) as `<name>.json`, then recalls it like `load_preset`. The server does not send a `changed` back to the client that caused it. `hidden` lists the presets left out of the Simple view (`set_preset_in_simple`, kept in `<presets_dir>/.simple-view.json`). `return_db` is the whole-dB level an On fades back to while a channel is off or fading out (`null` while on); `set_return_level` changes it while the channel is off and is ignored while it is on.
+
+The server reads the speaker plug's relay every 10 seconds, and at once on `refresh_speaker_plug` or `GET /api/v1/summary?fresh=true` (Shelly and Tasmota; a custom plug cannot be read). A relay switched off at the wall shows Monitor as off without moving the volume, and On powers it again. A plug that does not answer shows as unknown.
 
 ## Deployment
 
