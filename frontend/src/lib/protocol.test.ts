@@ -66,6 +66,7 @@ const TYPED_COMMANDS: Command[] = [
   { cmd: 'delete_preset', name: 'Old' },
   { cmd: 'rename_preset', name: 'Live', to: 'Live 2' },
   { cmd: 'set_preset_in_simple', name: 'Studio', show: false },
+  { cmd: 'refresh_speaker_plug' },
 ];
 
 /** Every event but the snapshot, typed by protocol.ts, in the vectors' order. */

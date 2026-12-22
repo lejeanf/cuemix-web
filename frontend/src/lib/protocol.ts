@@ -232,6 +232,7 @@ export type Command =
   | { cmd: 'set_return_level'; channel: PowerChannel; db: number }
   | { cmd: 'set_speaker_plug'; settings: SpeakerPlugSettingsIn }
   | { cmd: 'test_speaker_plug'; on: boolean }
+  | { cmd: 'refresh_speaker_plug' }
   | { cmd: 'set_osc_settings'; settings: OscSettings };
 
 /** Server → client. On connect: `snapshot`, then `labels`, then `presets`. */

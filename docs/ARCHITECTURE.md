@@ -189,15 +189,25 @@ MotuState
   Phones). La requête part dans une tâche, jamais dans la boucle : sa réponse revient comme
   message interne (`Internal`), numérotée — une réponse périmée (annulée entre-temps) est ignorée.
   Un `set_speaker_plug` est validé, **contrôlé par la barrière** (tâche), écrit dans
-  `speaker-plug.json` puis diffusé ; l'état de la prise (`off|on|warming|error|unknown`) est celui
-  de nos propres requêtes (la prise n'est pas interrogée).
+  `speaker-plug.json` puis diffusé.
+* **État réel de la prise** : le relais est relu toutes les 10 s et à la demande
+  (`refresh_speaker_plug`, `GET /api/v1/summary?fresh=true`), avec l'adresse d'état du type de
+  prise (`Switch.GetStatus`, `/relay/N`, `cm?cmnd=Power`) ; `custom` n'en a pas, son état reste
+  celui des requêtes envoyées. Les demandes simultanées partagent une lecture, deux lectures sont
+  espacées d'au moins 1 s, et une lecture attend au plus 2 s (ou `timeout_ms` s'il est plus court).
+  Aucune lecture n'est lancée pendant une séquence, un fondu de Main, un test ou une requête de
+  marche/arrêt, et une réponse dépassée par l'un d'eux est ignorée. Une prise muette vaut
+  `unknown`, jamais `off`. Relais lu éteint : `main.on` est faux même si le niveau est resté haut,
+  `return_db` est ce niveau, et la lecture ne touche ni au volume ni à la prise. Un « Marche » suit
+  alors la séquence normale ; un `set_return_level` met le niveau au minimum et retient la valeur
+  choisie. Relais rallumé au mur : `main.on` suit de nouveau le niveau.
 * **Liaison MOTU** (D29) : le fondu tourne dans tous les modes (la démo reste utilisable), mais la prise
   n'est commandée, et un niveau n'est mémorisé (et écrit dans `power.json`), que si la liaison est `Online`
   **et** l'état lu sur la carte (`Synced`). Quand la liaison quitte `Online`, les fondus et la séquence de la
   prise s'arrêtent sans aucune requête à la prise (son état est laissé tel quel, `warming` redevient
   `unknown`). Un `power` qui aurait eu besoin de la prise hors de ce cas lance le fondu seul et diffuse
   `notice` « MOTU not connected: speaker plug left as is ».
-* **Requêtes à la prise** : une seule tâche, avec sa file ; jamais deux requêtes en vol ; de la séquence on ne
+* **Requêtes à la prise** : marche/arrêt et test passent par une seule tâche, avec sa file, jamais deux à la fois (les lectures d'état sont à part) ; de la séquence on ne
   garde que le dernier souhait, qui n'est pas renvoyé si la prise est déjà connue dans cet état (même
   version des réglages) ; un changement de réglages invalide les réponses en route, et un `set_speaker_plug`
   plus ancien ne remplace jamais un plus récent (numéro d'ordre). `test_speaker_plug` passe par la même tâche
@@ -247,6 +257,7 @@ Client → serveur (`Command`, tag `cmd`) :
 {"cmd":"set_return_level","channel":"phones","db":-24}
 {"cmd":"set_speaker_plug","settings":{"enabled":true,"kind":"shelly_rpc","host":"plug.example","switch_id":0,"on_url":"","off_url":"","username":"","password":"…","warmup_ms":2000,"off_delay_ms":300,"timeout_ms":2000}}
 {"cmd":"test_speaker_plug","on":true}
+{"cmd":"refresh_speaker_plug"}
 {"cmd":"set_osc_settings","settings":{"listen":"0.0.0.0:8000","targets":["192.0.2.20:9000","ipad.local:9000"]}}
 ```
 
@@ -356,6 +367,10 @@ accepté) et répondent avec `Cache-Control: no-store`.
 
 `db` = dB entiers `-100..0` ; `on`, `fading`, `plug`, `return_db` comme l'événement `power` (`return_db` : dB entiers vers lesquels un « Marche » ramène le canal tant qu'il est éteint ou en fondu de sortie — le niveau mémorisé, sinon −70 dB ; `null` quand il est allumé ou en fondu d'entrée ; absent des serveurs antérieurs) ; `motu.status` ∈
 `online`/`connecting`/`demo` ; `model` / `firmware` = `null` sans appareil identifié.
+
+`GET /api/v1/summary` répond tout de suite avec le dernier état connu. `?fresh=true` relit d'abord le
+relais de la prise (3 s au plus, écart entre lectures compris), même forme de réponse ; un serveur
+antérieur ignore le paramètre.
 
 `POST /api/v1/command` — corps JSON = **la même `Command` que `/ws`**, limitée à
 `{"cmd":"set","param":"main_vol","db":-12}`, `{"cmd":"set","param":"phones_vol","db":-30}`,
@@ -584,7 +599,7 @@ Trois acteurs, chacun avec ses droits :
   OSC aux appareils appairés. Sinon, n'exposer que sur un LAN de confiance ou derrière un proxy
   authentifiant.
 * Fichiers locaux git-ignorés : `config.toml`, `*.local.toml`, `deploy/*.env`, `.env`, `*.pem`,
-  `*.key`, `data/labels.json`, `data/power.json`, `data/speaker-plug.json`, `data/osc.json`, `data/update-prefs.json`, `data/presets/*.json`, `.claude/`.
+  `*.key`, `data/labels.json`, `data/power.json`, `data/speaker-plug.json`, `data/osc.json`, `data/update-prefs.json`, `data/presets/*.json`.
 * `.gitleaks.toml` : règles par défaut + RFC1918 ; exemples en `192.0.2.x`/`127.0.0.1`/`169.254.x.x`.
 
 ## 7. Journal des décisions
@@ -617,7 +632,7 @@ Trois acteurs, chacun avec ses droits :
 | D25 | Meters : trame 6000 brute relayée (`meter_raw`, ≈ 30/s) et décodée **côté client** avec la table du bus de patch du mk5 (`frontend/src/lib/meterMap.ts`), confirmée au *Meter probe* et par la table de CueMix 5 | Le serveur reste agnostique ; d'autres modèles = une autre table |
 | D26 | Onglet *Routing* supprimé ; `route` et la matrice restent dans l'état (inertes) pour la compatibilité des présets | La matrice booléenne ne correspond pas au matériel (5010 = une source par sortie) ; les mixes couvrent l'usage |
 | D27 | Valeur 1006/1026 = **Q** (0,45-10) et non une largeur en octaves ; le champ garde le nom `bw_oct` pour les présets | Table et UI de CueMix 5 |
-| D29 | **Marche/arrêt de Monitor et Phones sur le serveur** (commande `power`, fondu du moteur, niveau mémorisé dans `power.json`), **prise enceintes** (Main : arrêt = fondu → délai → prise éteinte ; marche = prise → échauffement → fondu), et **API HTTP courte** `/api/v1` (`docs/IOS-PLAN.md` §5.1–5.2b). Le navigateur ne fait pas de fondu ; les réglages de la prise viennent de `[speaker_plug]` et du fichier enregistré depuis l'interface ; la requête est un `GET` HTTP écrit à la main sur `TcpStream` (aucune dépendance HTTP ajoutée) et **bornée par une barrière d'adresses locales** | Le niveau mémorisé et le fondu doivent être partagés entre appareils (téléphone, portable, OSC, contrôles iOS, qui ne peuvent pas faire tourner un fondu) ; une prise commandée par le serveur marche depuis n'importe quel client et ne coupe jamais les enceintes à pleine puissance. Compatibilité : `power` / `speaker_plug` / `notice` sont ignorés par un client qui ne les connaît pas ; l'événement `power` s'insère entre `measure` et `patch` à la connexion |
+| D29 | **Marche/arrêt de Monitor et Phones sur le serveur** (commande `power`, fondu du moteur, niveau mémorisé dans `power.json`), **prise enceintes** (Main : arrêt = fondu → délai → prise éteinte ; marche = prise → échauffement → fondu), et **API HTTP courte** `/api/v1` (`docs/IOS-PLAN.md` §5.1–5.2b). Le navigateur ne fait pas de fondu ; les réglages de la prise viennent de `[speaker_plug]` et du fichier enregistré depuis l'interface ; la requête est un `GET` HTTP écrit à la main sur `TcpStream` (aucune dépendance HTTP ajoutée) et **bornée par une barrière d'adresses locales** | Le niveau mémorisé et le fondu doivent être partagés entre appareils (téléphone, portable, OSC, contrôles iOS, qui ne peuvent pas faire tourner un fondu) ; une prise commandée par le serveur marche depuis n'importe quel client et ne coupe jamais les enceintes à pleine puissance. Compatibilité : `power` / `speaker_plug` / `notice` sont ignorés par un client qui ne les connaît pas ; à la connexion, `power` suit `presets` |
 | D30 | **Réglages OSC enregistrés et appliqués en direct** (`osc.json`, commande `set_osc_settings`, événement `osc_settings`) ; **choix de la version à installer** dans l'interface, y compris plus ancienne. Le canal se choisit dans l'UI (`update-prefs.json`, `PUT /api/update/prefs` ; `[update] channel` donne la valeur par défaut). La racine lit le fichier de demande comme **entrée non fiable** (64 octets, regex stricte de tag, aucun passage par un shell, refus sans installation, aucune recopie dans les journaux ; le serveur web, lui, ne l'écrit qu'après avoir vérifié le tag dans la liste du statut). Séparation des droits : le service web reste non privilégié, sans accès réseau sortant, et ne fait qu'écrire trois petits fichiers ; seule la racine télécharge, vérifie le sha256 et remplace le binaire. Les unités et `cuemix-update` ne se mettent pas à jour seuls : un statut sans `features` ∋ `pin` désactive le choix de version | Les réglages OSC se changent depuis la tablette sans éditer `config.toml` ni redémarrer ; revenir à une version antérieure est le seul remède rapide à une régression en séance (rétrogradation garantie par sha256, santé et retour arrière) ; rien de ce que le service web écrit ne peut choisir autre chose qu'un tag publié |
 | D31 | **Plancher de version** : ni l'interface ni la racine n'installent une release plus ancienne que la dernière qui corrige une faille ou un bug grave (`v0.7.2`, relevable par l'asset `min-version` de la dernière release) ; seul root, en ligne de commande, peut passer outre (`cuemix-update --version vX --force`). Restreint D30 (« y compris plus ancienne ») | Sans plancher, n'importe quel client du réseau (ou une page piégée) pourrait réinstaller une version vulnérable ; le retour arrière rapide reste possible entre versions saines |
 | D32 | **Releases signées (minisign)** : chaque fichier publié (`.tar.gz`, `.deb`, `min-version`) est signé par un job `sign` séparé, dans l'environnement GitHub protégé `release` (relecteur obligatoire, tags `v*`), qui n'exécute aucun code de build tiers et seul lit `MINISIGN_SECRET_KEY` / `MINISIGN_PASSWORD`. Le commentaire de confiance de chaque signature est `cuemix-web <nom du fichier>` ; le job vérifie tout contre `deploy/minisign.pub` avant publication. `cuemix-update` (clé épinglée `MINISIGN_PUBKEY`, égale à `deploy/minisign.pub`, vérifié par la CI), `linux-setup.sh` et le script de provisionnement Proxmox (clé passée par l'hôte) refusent tout fichier dont la signature est absente, invalide, d'une autre clé ou nomme un autre fichier ; `minisign` tourne sans privilèges. `min-version` non signé : ignoré (plancher intégré). Le sha256 reste vérifié | Le sha256 vient de la même release que le binaire : qui peut modifier une release (jeton volé, dépendance de build compromise) peut modifier les deux. Clé hors des jobs de build, approbation humaine à chaque release ; attestations GitHub écartées (un outil de plus dans le conteneur, dépendance à Sigstore) |

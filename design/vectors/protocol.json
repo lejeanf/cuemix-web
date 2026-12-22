@@ -588,6 +588,9 @@
       "cmd": "set_preset_in_simple",
       "name": "Studio",
       "show": false
+    },
+    {
+      "cmd": "refresh_speaker_plug"
     }
   ],
   "events": [

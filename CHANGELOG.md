@@ -12,6 +12,12 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Fixed
+- Speakers switched at the wall: the server now reads the Shelly or Tasmota relay (every 10 s, and
+  when Settings opens or the app returns to the foreground), so the Monitor button shows the real
+  state and On powers the speakers again. A plug that does not answer shows as unknown.
+  `GET /api/v1/summary?fresh=true` reads it before answering.
+
 ### Changed
 - CI: each PR update or merge shows one workflow run. The security scans are called from `ci.yml`
   (they keep their weekly run), and the release tag is now CI's last job, run only after *CI passed*

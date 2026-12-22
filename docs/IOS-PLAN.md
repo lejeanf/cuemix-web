@@ -1,6 +1,6 @@
 # Cue Desk (iOS app for cuemix-web) — plan
 
-Status: **approved**. The server-side parts (§5) and milestone 0 ship in cuemix-web; the iOS app
+Status: **approved**. The server-side parts (§5.1–5.3) and milestone 0 ship in cuemix-web; the iOS app
 itself is not built yet. It adds to cuemix-web; it does not replace it.
 
 ## Decisions
@@ -264,10 +264,14 @@ Shelly), in the right order so the speakers never pop and never stay on at full 
   - `custom`: two full URLs (on, off).
 - **Request rules (the server is told where to send requests, so it is fenced):** plain
   `http://` GET only (local smart plugs do not do HTTPS), no redirects followed, timeout
-  `timeout_ms` (default 2000), response body ignored apart from the status line (2xx = OK).
+  `timeout_ms` (default 2000); 2xx = OK. The body is read only for the relay state (8 KiB at most).
   The target must resolve to a private, link-local or loopback address (RFC 1918, 169.254/16,
   127/8, IPv6 ULA/link-local); anything else is refused, at save time and again at send time.
-  No credentials (plugs with a password are out of scope for now).
+  Plugs with a password are answered after their `401` challenge.
+- **Relay state:** read every 10 s and on demand (`Switch.GetStatus`, `/relay/N`,
+  `cm?cmnd=Power`; not for `custom`), at most 1 s apart and with a 2 s timeout, never during a
+  sequence. A relay that is off shows Monitor off without moving the volume; a plug that does not
+  answer is `unknown`.
 - **Where the settings live:** `[speaker_plug]` in `config.toml` gives the defaults
   (`enabled = false` in `config.example.toml`, example host `192.0.2.10`). The Advanced view's
   menu edits them; edits are saved in a server file next to the labels file
@@ -276,8 +280,8 @@ Shelly), in the right order so the speakers never pop and never stay on at full 
   - Commands: `set_speaker_plug { settings }` (validated, saved, broadcast) and
     `test_speaker_plug { on }` (sends one request, answers with a result).
   - Event `speaker_plug { settings, state }` on connect and on every change, where `state` is
-    `off | on | warming | error | unknown` (last known result of the server's own requests; the plug is
-    not polled).
+    `off | on | warming | error | unknown` (the last reading, or the result of the server's last request).
+  - `refresh_speaker_plug` and `GET /api/v1/summary?fresh=true` ask for a reading at once.
   - The `power` event's `main` gains `plug` (the same state, or `null` when no plug is set).
 - **UI:** an Advanced-menu entry "Speaker plug": enable switch, type, host, switch id (or the
   two URLs for custom), warm-up, the resulting URLs shown read-only, **Test on / Test off**,

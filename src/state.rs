@@ -877,6 +877,7 @@ pub enum Command {
     TestSpeakerPlug {
         on: bool,
     },
+    RefreshSpeakerPlug,
     /// Validate, apply live (rebind, new feedback targets), save and broadcast the OSC settings.
     SetOscSettings {
         settings: OscSettings,
@@ -922,7 +923,8 @@ impl Command {
             Self::Set(_)
             | Self::ListPresets
             | Self::Power { .. }
-            | Self::TestSpeakerPlug { .. } => Ok(()),
+            | Self::TestSpeakerPlug { .. }
+            | Self::RefreshSpeakerPlug => Ok(()),
             Self::SetReturnLevel { db, .. } => {
                 if db.is_finite() && (TRIM_MIN_DB..=0.0).contains(db) {
                     Ok(())

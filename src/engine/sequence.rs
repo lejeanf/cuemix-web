@@ -1,22 +1,7 @@
-//! Monitor / Phones on/off and the speaker plug sequence (docs/IOS-PLAN.md §5.2, §5.2b).
-//!
-//! Part of the engine actor (it is a child module so it can use the engine's private state).
-//! Everything here runs inside the engine loop: the fades are stepped by its timer branch and
-//! the plug requests go through one worker task (never two in flight, the latest wish wins) that
-//! reports back with an [`Internal`] message, so the engine never waits on the network.
-//!
-//! ```text
-//!  Off:  fade out ─► (end at the minimum) ─► off_delay ─► plug off
-//!  On:   plug on ─► ok: warm-up ─► fade in        fail: notice + fade in at once
-//! ```
-//!
-//! The fade runs in any mode (a demo UI is still a UI), but the plug is only ever switched, and
-//! a level only ever remembered, while the MOTU link is `Online` and its state has been read.
-
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::{
@@ -31,8 +16,9 @@ use crate::state::{Command, NoticeLevel, Param, ServerEvent, TRIM_MIN_DB};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Shortest wait between the end of the fade out and switching the plug off.
 const MIN_OFF_DELAY: Duration = Duration::from_millis(50);
+const PLUG_POLL: Duration = Duration::from_secs(10);
+const PLUG_GAP: Duration = Duration::from_secs(1);
 /// How long the steps of a finished fade still count as the hardware's own echoes.
 const ECHO_GRACE: Duration = Duration::from_secs(2);
 
@@ -90,24 +76,24 @@ impl PowerState {
     }
 }
 
-/// What the plug worker is asked to do.
 #[derive(Debug)]
 enum WorkerCmd {
-    /// Part of the power sequence; only the latest one is kept while another request runs.
     Switch {
         seq: u64,
         on: bool,
         epoch: u64,
         settings: SpeakerPlugSettings,
     },
-    /// A manual test (always sent, in order).
     Test {
         origin: Origin,
         on: bool,
         epoch: u64,
         settings: SpeakerPlugSettings,
     },
-    /// Forget the queued sequence requests.
+    Observed {
+        epoch: u64,
+        on: Option<bool>,
+    },
     Reset,
 }
 
@@ -118,13 +104,10 @@ fn queue_cmd(queue: &mut VecDeque<WorkerCmd>, cmd: WorkerCmd) {
             queue.retain(|c| !matches!(c, WorkerCmd::Switch { .. }));
             queue.push_back(cmd);
         }
-        WorkerCmd::Test { .. } => queue.push_back(cmd),
+        WorkerCmd::Test { .. } | WorkerCmd::Observed { .. } => queue.push_back(cmd),
     }
 }
 
-/// The one task that talks to the plug: a request at a time, in order; of the sequence's
-/// requests only the latest wish is kept, and it is not sent when the plug is already known to
-/// be in that state (same settings epoch).
 fn spawn_worker(
     transport: Arc<dyn PlugTransport>,
     internal: mpsc::UnboundedSender<Internal>,
@@ -132,7 +115,6 @@ fn spawn_worker(
     let (tx, mut rx) = mpsc::unbounded_channel::<WorkerCmd>();
     tokio::spawn(async move {
         let mut queue: VecDeque<WorkerCmd> = VecDeque::new();
-        // (settings epoch, state) the plug is known to be in after our last success.
         let mut applied: Option<(u64, bool)> = None;
         loop {
             if queue.is_empty() {
@@ -146,6 +128,10 @@ fn spawn_worker(
             }
             let msg = match queue.pop_front() {
                 None | Some(WorkerCmd::Reset) => continue,
+                Some(WorkerCmd::Observed { epoch, on }) => {
+                    applied = on.map(|on| (epoch, on));
+                    continue;
+                }
                 Some(WorkerCmd::Switch {
                     seq,
                     on,
@@ -180,19 +166,21 @@ fn spawn_worker(
     tx
 }
 
-/// Speaker plug settings, state and way to reach it.
 pub(super) struct PlugRuntime {
     pub(super) settings: SpeakerPlugSettings,
     file: PathBuf,
     state: PlugState,
-    /// Id of the latest plug request made by the sequence; older answers are ignored.
     seq: u64,
-    /// Changes with the settings: what the plug was known to be no longer holds.
     epoch: u64,
-    /// Counts `set_speaker_plug` requests; an older save never replaces a newer one.
     ticket: u64,
     applied_ticket: u64,
     test_running: bool,
+    switching: bool,
+    generation: u64,
+    reading: Option<u64>,
+    waiters: Vec<oneshot::Sender<()>>,
+    next_poll: Instant,
+    last_read: Option<Instant>,
     worker: mpsc::UnboundedSender<WorkerCmd>,
     transport: Arc<dyn PlugTransport>,
     last_event: Option<ServerEvent>,
@@ -214,6 +202,12 @@ impl PlugRuntime {
             ticket: 0,
             applied_ticket: 0,
             test_running: false,
+            switching: false,
+            generation: 0,
+            reading: None,
+            waiters: Vec::new(),
+            next_poll: Instant::now(),
+            last_read: None,
             worker: spawn_worker(Arc::clone(&transport), internal),
             transport,
             last_event: None,
@@ -267,16 +261,20 @@ impl Engine {
                 (main && matches!(self.power.stage, Stage::PlugOn | Stage::Warmup { .. }))
                     .then_some(FadeDir::In)
             });
+        let audible = !power::is_off(self.level(channel));
+        let unpowered = main && self.plug_enabled() && self.plug.state == PlugState::Off;
         let p = ChannelPower {
-            on: !power::is_off(self.level(channel)),
+            on: audible && !unpowered,
             fading,
             plug: (main && self.plug_enabled()).then_some(self.plug.state),
             return_db: None,
         };
-        // Off (or on its way there): say where an On would bring it back to.
+        let kept =
+            (audible && unpowered && p.fading.is_none()).then(|| self.level(channel).round());
         ChannelPower {
-            return_db: (!p.intent())
-                .then(|| power::return_level(self.power.remembered.get(channel))),
+            return_db: (!p.intent()).then(|| {
+                kept.unwrap_or_else(|| power::return_level(self.power.remembered.get(channel)))
+            }),
             ..p
         }
     }
@@ -450,18 +448,19 @@ impl Engine {
         }
     }
 
-    /// When the engine must wake up next (a fade step or a plug timer).
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         let stage = match self.power.stage {
             Stage::Warmup { until } | Stage::OffDelay { until } => Some(until),
             Stage::None | Stage::PlugOn => None,
         };
+        let poll = self.plug_readable().then_some(self.plug.next_poll);
         self.power
             .fades
             .iter()
             .flatten()
             .map(Fade::next_deadline)
             .chain(stage)
+            .chain(poll)
             .min()
     }
 
@@ -483,19 +482,90 @@ impl Engine {
             }
             _ => {}
         }
+        if self.plug_readable() && self.plug.next_poll <= now {
+            self.plug.next_poll = now + PLUG_POLL;
+            self.refresh_plug(None);
+        }
+    }
+
+    fn plug_readable(&self) -> bool {
+        self.plug_enabled() && plug::status_url(&self.plug.settings).is_some()
+    }
+
+    fn plug_busy(&self) -> bool {
+        self.power.stage != Stage::None
+            || self.power.fades[PowerChannel::Main.index()].is_some()
+            || self.plug.switching
+            || self.plug.test_running
+    }
+
+    pub(super) fn refresh_plug(&mut self, reply: Option<oneshot::Sender<()>>) {
+        if !self.plug_readable() || self.plug_busy() {
+            if let Some(reply) = reply {
+                let _ = reply.send(());
+            }
+            return;
+        }
+        self.plug.waiters.extend(reply);
+        let generation = self.plug.generation;
+        if self.plug.reading == Some(generation) {
+            return;
+        }
+        self.plug.reading = Some(generation);
+        let now = Instant::now();
+        let start = self
+            .plug
+            .last_read
+            .map_or(now, |last| now.max(last + PLUG_GAP));
+        self.plug.last_read = Some(start);
+        let transport = Arc::clone(&self.plug.transport);
+        let settings = self.plug.settings.clone();
+        let tx = self.internal.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(start).await;
+            let result = transport.read(settings).await;
+            let _ = tx.send(Internal::Read { generation, result });
+        });
+    }
+
+    fn on_plug_read(&mut self, generation: u64, result: Result<Option<bool>, String>) {
+        if self.plug.reading != Some(generation) {
+            return;
+        }
+        self.plug.reading = None;
+        if generation == self.plug.generation && !self.plug_busy() {
+            let seen = match result {
+                Ok(Some(true)) => Some((PlugState::On, Some(true))),
+                Ok(Some(false)) => Some((PlugState::Off, Some(false))),
+                Ok(None) => None,
+                Err(e) => {
+                    tracing::debug!(error = %e, "speaker plug state not read");
+                    Some((PlugState::Unknown, None))
+                }
+            };
+            if let Some((state, on)) = seen {
+                self.plug.state = state;
+                let _ = self.plug.worker.send(WorkerCmd::Observed {
+                    epoch: self.plug.epoch,
+                    on,
+                });
+            }
+        }
+        for waiter in self.plug.waiters.drain(..) {
+            let _ = waiter.send(());
+        }
     }
 
     // --------------------------------------------------------- the link ---
 
-    /// The MOTU link left `Online`: what is shown is no longer the card. Fades and the plug
-    /// sequence stop and nothing is sent to the plug (it is left as it is).
     pub(super) fn link_lost(&mut self) {
         self.synced = false;
         self.power.fades = [None, None];
         self.power.echoes = [None, None];
         self.power.stage = Stage::None;
-        // Anything queued or still in flight is dropped (its answer is ignored).
         self.plug.seq += 1;
+        self.plug.generation += 1;
+        self.plug.switching = false;
         let _ = self.plug.worker.send(WorkerCmd::Reset);
         if self.plug.state == PlugState::Warming {
             self.plug.state = PlugState::Unknown;
@@ -510,15 +580,19 @@ impl Engine {
         self.send_plug(true);
     }
 
-    /// The `power` command.
-    /// A drag on an off channel's knob: the level its next On fades back to. Unlike the
-    /// levels remembered at Off, this one is the user's explicit choice, so it is kept in any
-    /// mode (demo included). Ignored while the channel is on or heading on.
     pub(super) fn on_return_level(&mut self, channel: PowerChannel, db: f64) {
         if self.channel_power(channel).intent() {
             return;
         }
         let v = db.round();
+        if channel == PowerChannel::Main
+            && self.plug_enabled()
+            && self.plug.state == PlugState::Off
+            && self.power.fades[channel.index()].is_none()
+            && !power::is_off(self.level(channel))
+        {
+            self.write_level(channel, TRIM_MIN_DB);
+        }
         let new = power::valid_remembered(v).then_some(v);
         if self.power.remembered.get(channel) != new {
             self.power.remembered.set(channel, new);
@@ -534,14 +608,11 @@ impl Engine {
         let running = self.power.fades[channel.index()]
             .as_ref()
             .map(|f| (f.dir, f.level()));
-        // The fade ran but the plug was left alone (the card is not connected).
         let mut skipped = false;
         if on {
             if main {
                 match self.power.stage {
-                    // Already on its way.
                     Stage::PlugOn | Stage::Warmup { .. } => return,
-                    // The plug never went off: no need to wake the speakers again.
                     Stage::OffDelay { .. } => {
                         self.power.stage = Stage::None;
                         self.start_fade(channel, FadeDir::In, current, false);
@@ -552,7 +623,6 @@ impl Engine {
             }
             match running {
                 Some((FadeDir::In, _)) => {}
-                // Turned back before it ended: the plug is still on, only the fade reverses.
                 Some((FadeDir::Out, level)) => self.start_fade(channel, FadeDir::In, level, false),
                 None if power::is_off(current) => {
                     if plug {
@@ -562,21 +632,19 @@ impl Engine {
                         self.start_fade(channel, FadeDir::In, current, false);
                     }
                 }
-                // Audible but the plug is not known to be on: park the knob at the minimum
-                // (the speakers are unpowered, so it is inaudible), then the normal sequence
-                // brings it back to this level.
                 None => {
                     if plug && self.plug.state != PlugState::On {
                         self.remember(channel, current);
                         self.write_level(channel, TRIM_MIN_DB);
                         self.begin_plug_on();
+                    } else {
+                        skipped = plug_wanted && !plug && self.plug.state == PlugState::Off;
                     }
                 }
             }
         } else {
             if main {
                 match self.power.stage {
-                    // Off during the warm-up cancels it and switches the plug off.
                     Stage::PlugOn | Stage::Warmup { .. } => {
                         if matches!(self.power.stage, Stage::Warmup { .. }) {
                             self.plug.state = PlugState::On;
@@ -591,7 +659,6 @@ impl Engine {
             }
             match running {
                 Some((FadeDir::Out, _)) => {}
-                // Reversed mid-fade: the remembered level is the one the fade in was heading to.
                 Some((FadeDir::In, level)) => {
                     skipped = plug_wanted && !plug;
                     self.start_fade(channel, FadeDir::Out, level, plug);
@@ -601,7 +668,6 @@ impl Engine {
                     self.remember(channel, current);
                     self.start_fade(channel, FadeDir::Out, current, plug);
                 }
-                // Already off: make sure the plug is too.
                 None => {
                     if plug && self.plug.state != PlugState::Off {
                         self.begin_off_delay();
@@ -691,10 +757,10 @@ impl Engine {
 
     // --------------------------------------------------------- speaker plug ---
 
-    /// Ask the plug (through the worker) to switch; the answer comes back as
-    /// `Internal::Switched`.
     fn send_plug(&mut self, on: bool) {
         self.plug.seq += 1;
+        self.plug.generation += 1;
+        self.plug.switching = true;
         let _ = self.plug.worker.send(WorkerCmd::Switch {
             seq: self.plug.seq,
             on,
@@ -706,6 +772,7 @@ impl Engine {
     pub(super) async fn on_internal(&mut self, msg: Internal) {
         match msg {
             Internal::Switched { seq, on, result } => self.on_plug_result(seq, on, result),
+            Internal::Read { generation, result } => self.on_plug_read(generation, result),
             Internal::Tested { origin, on, result } => {
                 self.plug.test_running = false;
                 let (ok, message) = match &result {
@@ -717,8 +784,6 @@ impl Engine {
                     Target::Only(origin),
                     ServerEvent::SpeakerPlugResult { on, ok, message },
                 );
-                // What the test learned about the plug counts (tests only run when no
-                // sequence does).
                 if self.power.stage == Stage::None {
                     self.plug.state = match (ok, on) {
                         (false, _) => PlugState::Error,
@@ -755,6 +820,7 @@ impl Engine {
             tracing::debug!(seq, "stale speaker plug answer ignored");
             return;
         }
+        self.plug.switching = false;
         match (on, result) {
             (true, Ok(_)) => {
                 if self.power.stage == Stage::PlugOn {
@@ -767,7 +833,6 @@ impl Engine {
                         };
                     }
                 } else {
-                    // Cancelled while the request was in flight: the plug is on all the same.
                     self.plug.state = PlugState::On;
                 }
             }
@@ -776,7 +841,6 @@ impl Engine {
                 self.plug.state = PlugState::Error;
                 self.notice(NoticeLevel::Warning, "Speaker plug did not respond");
                 if self.power.stage == Stage::PlugOn {
-                    // Play on without it: the speakers may be on already.
                     self.power.stage = Stage::None;
                     let current = self.level(PowerChannel::Main);
                     self.start_fade(PowerChannel::Main, FadeDir::In, current, false);
@@ -829,25 +893,22 @@ impl Engine {
         let shown_before = self.plug.settings.view();
         self.plug.settings = settings;
         if self.plug.settings.view() == shown_before {
-            // Nothing clients can see changed (a new password, or the same settings): the
-            // broadcast would not happen, so the sender still gets its answer.
             self.emit(origin, Target::Only(origin), self.plug_event());
         }
         if changed {
-            // Answers still on their way come from the old settings: ignore them, and do not
-            // trust what was known about the plug.
             self.plug.seq += 1;
+            self.plug.generation += 1;
+            self.plug.switching = false;
+            self.plug.next_poll = Instant::now();
             self.plug.epoch += 1;
             let _ = self.plug.worker.send(WorkerCmd::Reset);
         }
         if target_changed {
-            // Another plug (or none): what was known about the old one no longer holds.
             self.plug.state = PlugState::Unknown;
             self.power.stage = Stage::None;
         }
     }
 
-    /// `test_speaker_plug`: one request to the saved plug; the answer goes to the requester.
     pub(super) fn on_test_speaker_plug(&mut self, origin: Origin, on: bool) {
         let refuse = |this: &Self, message: &str| {
             this.emit(
@@ -880,6 +941,7 @@ impl Engine {
             return;
         }
         self.plug.test_running = true;
+        self.plug.generation += 1;
         let _ = self.plug.worker.send(WorkerCmd::Test {
             origin,
             on,
