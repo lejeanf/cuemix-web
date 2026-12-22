@@ -581,19 +581,18 @@ start_container() {
 # ---------------------------------------------------------------------------
 # Container provisioning
 # ---------------------------------------------------------------------------
-# release_pubkey : the release signing public key (second line of deploy/minisign.pub).
 release_pubkey() {
   local key=""
-  key="$(sed -n '2p' "${SCRIPT_DIR}/minisign.pub" 2>/dev/null | tr -d '[:space:]')"
+  key="$(key_in_file "${SCRIPT_DIR}/minisign.pub")"
   [[ "${key}" =~ ^RW[A-Za-z0-9+/]{54}$ ]] || die "missing or invalid ${SCRIPT_DIR}/minisign.pub (run from a repository checkout)"
   printf '%s' "${key}"
 }
 
 write_provision_script() {
-  cat > "$1" <<'PROVISION'
-#!/usr/bin/env bash
-# Runs inside the cuemix-web container (Debian 12). Pushed by proxmox-setup.sh.
-set -euo pipefail
+  {
+    printf '#!/usr/bin/env bash\nset -euo pipefail\n\n'
+    declare -f unprivileged installed_release accepted_keys verify_release
+    cat <<'PROVISION'
 
 REPO_API="https://api.github.com/repos/lejeanf/cuemix-web"
 RELEASE_BASE="https://github.com/lejeanf/cuemix-web/releases/download"
@@ -603,8 +602,8 @@ BIN=/usr/local/bin/cuemix-web
 CONF_DIR=/etc/cuemix-web
 STATE_DIR=/var/lib/cuemix-web
 MOTU_IFACE="${CUEMIX_MOTU_IFACE:-eth1}"
-# Release signing public key, passed by the host from deploy/minisign.pub.
 PUBKEY="${CUEMIX_MINISIGN_PUBKEY:-}"
+PUBKEY_NEXT="${CUEMIX_MINISIGN_PUBKEY_NEXT:-}"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "${WORK}"' EXIT
 
@@ -678,9 +677,9 @@ if [[ -n "${TAG}" ]]; then
   curl -fsSL -o "${WORK}/${asset}.sha256" "${base}/${asset}.sha256"
   curl -fsSL -o "${WORK}/${asset}.minisig" "${base}/${asset}.minisig"
   [[ -n "${PUBKEY}" ]] || die "no release signing key was passed in"
-  comment="$(minisign -V -P "${PUBKEY}" -m "${WORK}/${asset}" -x "${WORK}/${asset}.minisig" -Q)" \
-    || die "signature check failed for ${asset}: not signed by the cuemix-web release key"
-  [[ "${comment}" == "cuemix-web ${asset}" ]] || die "signature of ${asset} names another file; refusing it"
+  installed="$(installed_release "${BIN}" /etc/systemd/system/cuemix-web.service)"
+  verify_release "${WORK}/${asset}" "${asset}" "${TAG#v}" "${installed}" "${PUBKEY}" "${PUBKEY_NEXT}" \
+    || die "signature check failed for ${asset}: not signed under this name by a cuemix-web release key accepted for ${TAG} (installed: ${installed})"
   (cd "${WORK}" && sha256sum -c "${asset}.sha256")
   tar -xzf "${WORK}/${asset}" -C "${WORK}"
   install -m 0755 "${WORK}/cuemix-web" "${BIN}"
@@ -711,6 +710,7 @@ systemctl restart cuemix-web
 rm -f /root/cuemix-web.service /root/cuemix-config.example.toml
 log "provisioning complete"
 PROVISION
+  } > "$1"
 }
 
 provision_container() {
@@ -722,7 +722,7 @@ provision_container() {
   run pct push "${CTID}" "${CONFIG_EXAMPLE}" /root/cuemix-config.example.toml --perms 0644
   run pct push "${CTID}" "${UNIT_FILE}" /root/cuemix-web.service --perms 0644
   run pct push "${CTID}" "${UPDATE_SCRIPT}" /usr/local/sbin/cuemix-update --perms 0755
-  run pct exec "${CTID}" -- env CUEMIX_MOTU_IFACE=eth1 CUEMIX_MINISIGN_PUBKEY="$(release_pubkey)" bash /root/cuemix-provision.sh
+  run pct exec "${CTID}" -- env CUEMIX_MOTU_IFACE=eth1 CUEMIX_MINISIGN_PUBKEY="$(release_pubkey)" CUEMIX_MINISIGN_PUBKEY_NEXT="$(key_in_file "${SCRIPT_DIR}/minisign-next.pub")" bash /root/cuemix-provision.sh
   run pct exec "${CTID}" -- rm -f /root/cuemix-provision.sh
   push_update_units "${CTID}"
 }

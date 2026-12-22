@@ -56,6 +56,8 @@ maintainer: the approval in step 3 is the single manual validation.
 |---|---|
 | CI on every PR (`ci.yml`) | `scripts/check-version.sh`: Cargo.toml = Cargo.lock = package.json = package-lock.json, a dated CHANGELOG section for that version, `deploy/min-version` ≤ version |
 | `ci.yml` release-tag job (push to `main` changing `Cargo.toml`, after *CI passed*) | the same checks; does nothing if `vX.Y.Z` already exists; refuses a version older than the newest `v*` tag |
+| CI on every PR (`ci.yml`) | `scripts/check-release-keys.sh`: `deploy/minisign.pub` and `deploy/minisign-next.pub` equal the two keys in `deploy/cuemix-update.sh`, each file's key ID matches its key, and `accepted_keys` is the same in the updater and `deploy/lib/common.sh` |
+| CI on every PR (`ci.yml`) | `tests/release-keys/run.sh`: which key may sign which version over which installed version, in the updater and both setup scripts; `--mutants` breaks each rule and must see a check fail |
 | `release.yml` preflight | the same checks plus tag = version; refuses a tag that already has a GitHub Release |
 | `release.yml` sign | every signature verifies against `deploy/minisign.pub` with the trusted comment `cuemix-web <file name>` |
 | `release.yml` publish | refuses again if a release with that tag appeared while the run waited for approval |
@@ -83,6 +85,23 @@ version can never point at other code.
   SHA, release builds use no caches, and no workflow uses `pull_request_target` or exposes
   secrets to PR runs.
 - **No PAT or GitHub App.** Nothing new to store or rotate.
+
+## Release keys
+
+`deploy/minisign.pub` signs the 0.x releases and `deploy/minisign-next.pub` signs 1.0.0 and
+later. Updaters and setup scripts accept the next key for any version, and the first key for
+major version 0 only, on a host that runs major version 0 or a fresh install (README,
+*Releases (maintainers)*). From 1.x, the only way back to 0.x is the local
+`cuemix-update --rollback`.
+
+- This repository's `release` environment holds the first key, so it can only publish 0.x: an
+  installed updater refuses a 1.x release signed with it.
+- An update never replaces `/usr/local/sbin/cuemix-update`. Every host needs the updater of
+  0.10.1 before it can install 1.0.0; README, *Updating*, has the command per host.
+- `tests/release-keys/run.sh` needs Docker. It runs the real scripts in throwaway containers
+  against a fake GitHub (a local certificate and host name) with keys made for the run, so
+  `cuemix-update` has no setting that changes its addresses or keys.
+  `--old-helper FILE` tests the move from a given older updater.
 
 ## Other ways to release
 

@@ -12,6 +12,14 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Added
+- The updater and the setup scripts accept the new release key (`deploy/minisign-next.pub`, ID
+  `0C1985ECA5045AF1`), which signs 1.0.0 and later. The current key stays valid for 0.x releases
+  only, on hosts that run 0.x: from 1.x, the only way back to 0.x is `cuemix-update --rollback`. **Refresh the updater once per host before 1.0.0**: updating the app does not replace it,
+  and an older one refuses 1.0.0. From an up-to-date checkout, as root: Proxmox VE,
+  `deploy/proxmox-setup.sh --update --ctid <CTID>`; Raspberry Pi / Linux,
+  `deploy/linux-setup.sh --refresh-updater`.
+
 ### Fixed
 - Speakers switched at the wall: the server now reads the Shelly or Tasmota relay (every 10 s, and
   when Settings opens or the app returns to the foreground), so the Monitor button shows the real
