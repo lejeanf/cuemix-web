@@ -13,7 +13,7 @@
 //! is accepted). The change itself is broadcast to every client as usual.
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -45,9 +45,17 @@ pub(super) fn allowed(command: &Command) -> bool {
     )
 }
 
-pub(super) async fn summary(State(app): State<AppState>, headers: HeaderMap) -> Response {
+pub(super) async fn summary(
+    State(app): State<AppState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
     if !origin_allowed(&headers, &app.cfg) {
         return failure(StatusCode::FORBIDDEN, "origin not allowed");
+    }
+    let fresh = query.is_some_and(|q| q.split('&').any(|p| p == "fresh=true"));
+    if fresh && app.engine.refresh_plug().await.is_err() {
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "engine stopped");
     }
     match app.engine.summary().await {
         Ok(s) => ([(header::CACHE_CONTROL, "no-store")], Json(s)).into_response(),

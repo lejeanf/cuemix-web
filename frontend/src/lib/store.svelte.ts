@@ -196,6 +196,7 @@ class Store {
     document.addEventListener('visibilitychange', this.onVisible);
     window.addEventListener('pageshow', this.onPageShow);
     window.addEventListener('hashchange', this.onHash);
+    window.addEventListener('focus', this.refreshPlug);
     if (import.meta.env.DEV && new URLSearchParams(location.search).has('fakeMeters')) this.startFakeMeters();
   }
 
@@ -209,6 +210,7 @@ class Store {
     if (document.visibilityState !== 'visible') return;
     this.reconnectNow();
     this.checkLiveness();
+    this.refreshPlug();
   };
 
   /** After unlock a socket can still read OPEN while dead. While online/demo
@@ -269,6 +271,7 @@ class Store {
     document.removeEventListener('visibilitychange', this.onVisible);
     window.removeEventListener('pageshow', this.onPageShow);
     window.removeEventListener('hashchange', this.onHash);
+    window.removeEventListener('focus', this.refreshPlug);
     if (this.retry) clearTimeout(this.retry);
     this.clearLiveness();
     if (this.fakeTimer) clearInterval(this.fakeTimer);
@@ -278,15 +281,19 @@ class Store {
     this.socketOpen = false;
   }
 
-  /** Opens the Advanced settings dialog on `tab`, or on the last tab used in this browser. */
+  refreshPlug = (): void => {
+    this.sendRaw({ cmd: 'refresh_speaker_plug' });
+  };
+
   openAdvanced(tab?: AdvancedTab): void {
     this.advancedTab = tab ?? loadAdvancedTab(safeStorage());
     this.advancedOpen = true;
+    this.refreshPlug();
   }
-  /** Shows a tab of the open dialog and remembers it. */
   setAdvancedTab(tab: AdvancedTab): void {
     this.advancedTab = tab;
     saveAdvancedTab(safeStorage(), tab);
+    if (tab === 'plug') this.refreshPlug();
   }
 
   /** Build version of this page (overridable for tests). */
@@ -339,9 +346,8 @@ class Store {
     ws.onopen = () => {
       this.attempt = 0;
       this.socketOpen = true;
-      // The server replays the patch only when it knows one: drop ours.
       this.patch = null;
-      // Re-read on every (re)connect: the server may have just been updated.
+      this.refreshPlug();
       void this.refreshVersion();
     };
     ws.onmessage = (m) => {
