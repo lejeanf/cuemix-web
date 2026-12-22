@@ -402,7 +402,6 @@ async fn clients_asking_at_once_share_one_read_and_reads_are_spaced() {
     let mut r = Rig::start("share", PlugKind::ShellyRpc, 0).await;
     r.known_on().await;
     let before = r.shelly.reads.load(Ordering::SeqCst);
-    let started = Instant::now();
     r.shelly.status_delay_ms.store(100, Ordering::SeqCst);
     let asks: Vec<_> = (0..8)
         .map(|_| {
@@ -413,9 +412,16 @@ async fn clients_asking_at_once_share_one_read_and_reads_are_spaced() {
     for ask in asks {
         ask.await.unwrap();
     }
-    assert_eq!(r.shelly.reads.load(Ordering::SeqCst), before + 1);
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    assert_eq!(
+        r.shelly.reads.load(Ordering::SeqCst),
+        before + 1,
+        "extra reads followed the shared one"
+    );
     r.h.refresh_plug().await.unwrap();
-    assert_eq!(r.shelly.reads.load(Ordering::SeqCst), before + 2);
+    let started = Instant::now();
+    r.h.refresh_plug().await.unwrap();
+    assert_eq!(r.shelly.reads.load(Ordering::SeqCst), before + 3);
     assert!(
         started.elapsed() >= Duration::from_millis(900),
         "{:?}",
