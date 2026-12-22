@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+if [[ "$1" == restart && "$2" == cuemix-web ]]; then
+  version="$(/usr/local/bin/cuemix-web --version)"
+  status=ok
+  grep -q UNHEALTHY /usr/local/bin/cuemix-web && status=error
+  printf '{"status":"%s","version":"%s"}' "${status}" "${version#cuemix-web }" >/run/health.json
+fi
+[[ "$1" != is-active ]]

@@ -19,8 +19,8 @@ ENV_FILE="${SCRIPT_DIR}/linux-setup.env"
 UDEV_TEMPLATE="${SCRIPT_DIR}/99-motu-mk5.rules.template"
 UNIT_TEMPLATE="${SCRIPT_DIR}/cuemix-web.service"
 UPDATER_SRC="${SCRIPT_DIR}/cuemix-update.sh"
-# Release signing public key (the key cuemix-update pins).
 PUBKEY_FILE="${SCRIPT_DIR}/minisign.pub"
+PUBKEY_NEXT_FILE="${SCRIPT_DIR}/minisign-next.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
 
 CONF_DIR="/etc/cuemix-web"
@@ -69,9 +69,10 @@ Options:
   -n, --dry-run   Print every action without changing the system.
   --refresh-updater
                   Only reinstall cuemix-update and the update units of this
-                  checkout (needed once after a web-UI update to 0.7.0, which
-                  replaces the binary but not these root-side files), reload
-                  systemd and run a release check. Touches nothing else.
+                  checkout, reload systemd and run a release check. Touches
+                  nothing else. Needed once per host after 0.10.1, so that it
+                  accepts the release key of 1.0.0 (an update replaces the
+                  binary, never these root-side files).
   -u, --uninstall Remove the service, binary, udev rule, helper, user and the
                   NetworkManager exception. /etc/cuemix-web and
                   /var/lib/cuemix-web are kept. Packages are not removed.
@@ -264,7 +265,10 @@ install_minisign() {
 
 download_release() {
   log_step "Download and verify release ${TAG} (${TARGET})"
-  local asset base
+  local asset base installed current next
+  installed="$(installed_release "${INSTALL_DIR}/cuemix-web" "${UNIT_PATH}")"
+  current="$(key_in_file "${PUBKEY_FILE}")"
+  next="$(key_in_file "${PUBKEY_NEXT_FILE}")"
   if use_deb; then
     asset="cuemix-web-${TAG}-${TARGET}.deb"
     log_info "package manager detected: using the .deb asset"
@@ -278,14 +282,11 @@ download_release() {
   run curl -fsSL -o "${WORKDIR}/${asset}.sha256" "${base}/${asset}.sha256"
   run curl -fsSL -o "${WORKDIR}/${asset}.minisig" "${base}/${asset}.minisig"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    run minisign -V -p "${PUBKEY_FILE}" -m "${asset}" -Q
+    run verify_release "${asset}" "${asset}" "${TAG#v}" "${installed}" "${current}" "${next}"
     run sha256sum -c "${asset}.sha256"
   else
-    # Signed by the release key, under this exact name (tag and architecture included).
-    local comment=""
-    comment="$(minisign -V -p "${PUBKEY_FILE}" -m "${WORKDIR}/${asset}" -x "${WORKDIR}/${asset}.minisig" -Q)" \
-      || die "signature check failed for ${asset}: not signed by the cuemix-web release key"
-    [[ "${comment}" == "cuemix-web ${asset}" ]] || die "signature of ${asset} names another file (${comment}); refusing it"
+    verify_release "${WORKDIR}/${asset}" "${asset}" "${TAG#v}" "${installed}" "${current}" "${next}" \
+      || die "signature check failed for ${asset}: not signed under this name by a cuemix-web release key accepted for ${TAG} (installed: ${installed})"
     (cd -- "${WORKDIR}" && sha256sum -c "${asset}.sha256")
   fi
   ASSET_NAME="${asset}"

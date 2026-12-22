@@ -48,12 +48,8 @@ MIN_VERSION="0.7.2"
 MIN_VERSION_URL="https://github.com/${REPO}/releases/latest/download/min-version"
 # The floor in force (MIN_VERSION, or higher from MIN_VERSION_URL); set by effective_floor.
 FLOOR=""
-# Release signing key (minisign public key, the second line of deploy/minisign.pub; CI checks
-# they are equal). Every release from the floor on is signed in CI by its private key; the
-# signature's trusted comment names the file ("cuemix-web <file name>"), so a signed file
-# cannot be passed off under another name, tag or architecture. Empty = this updater was built
-# without a key and refuses to install anything.
 MINISIGN_PUBKEY="RWRZOG3ncoQ3MIA1BYQllxc2D4qv0XeyyLMmPiJjd5ksf5WpD3HLh7Jt"
+MINISIGN_PUBKEY_NEXT="RWTxWgSl7IUZDBxrtECGrknytSBEpWhayE2Ih4+JE32hDyzpVFkezjGo"
 # Unprivileged account that runs a downloaded binary's --version check.
 CHECK_UID=65534
 CHECK_GID=65534
@@ -95,6 +91,7 @@ LATEST_PRE=""
 CHANNEL=""
 TAG=""
 VERSION=""
+INSTALLED="unreadable"
 TARGET=""
 WORKDIR=""
 PAYLOAD=""
@@ -303,7 +300,7 @@ unprivileged() {
   elif command -v setpriv >/dev/null 2>&1; then
     env -i PATH=/usr/bin:/bin setpriv --reuid="${CHECK_UID}" --regid="${CHECK_GID}" --clear-groups --no-new-privs -- "$@"
   elif command -v runuser >/dev/null 2>&1; then
-    env -i PATH=/usr/bin:/bin runuser -u nobody -- "$@"
+    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin runuser -u nobody -- "$@"
   else
     return 126
   fi
@@ -327,6 +324,16 @@ binary_version() {
 
 installed_version() {
   binary_version "${BIN}" || die "cuemix-web is not installed at ${BIN}; run deploy/linux-setup.sh first"
+}
+
+read_installed() {
+  local version=""
+  version="$(binary_version "${BIN}" || true)"
+  if [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    INSTALLED="${version}"
+  else
+    INSTALLED="unreadable"
+  fi
 }
 
 # http_port : print the port of [network] http_bind in the config (default 8080).
@@ -545,19 +552,31 @@ fetch_asset() {
   curl -fsSL --max-filesize 4096 -o "${WORKDIR}/${name}.minisig" "${url}.minisig" 2>/dev/null || return 1
 }
 
-# verify_signature FILE NAME : FILE.minisig is a valid signature of FILE by MINISIGN_PUBKEY and
-# its trusted comment is exactly "cuemix-web NAME". minisign runs unprivileged (it parses
-# untrusted input). Returns 1 otherwise.
-verify_signature() {
-  local file="$1" name="$2" comment=""
-  [[ -n "${MINISIGN_PUBKEY}" ]] || { log_err "this cuemix-update has no release signing key"; return 1; }
-  command -v minisign >/dev/null 2>&1 || { log_err "minisign is not installed (apt-get install minisign)"; return 1; }
-  comment="$(unprivileged minisign -V -P "${MINISIGN_PUBKEY}" -m "${file}" -x "${file}.minisig" -Q 2>/dev/null)" || return 1
-  [[ "${comment}" == "cuemix-web ${name}" ]]
+accepted_keys() {
+  local version="$1" installed="$2" current="$3" next="$4"
+  local key_format='^RW[A-Za-z0-9+/]{54}$' major_0='^0\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+  if [[ "${next}" =~ ${key_format} ]]; then
+    printf '%s\n' "${next}"
+  fi
+  if [[ "${version}" =~ ${major_0} && ( "${installed}" == none || "${installed}" =~ ${major_0} ) && "${current}" =~ ${key_format} ]]; then
+    printf '%s\n' "${current}"
+  fi
 }
 
-# fetch_payload : download the tarball (or the .deb when no tarball is
-# published) and verify its sha256.
+verify_signature() {
+  local file="$1" name="$2" version="$3" keys="" key="" comment=""
+  keys="$(accepted_keys "${version}" "${INSTALLED}" "${MINISIGN_PUBKEY}" "${MINISIGN_PUBKEY_NEXT}")"
+  [[ -n "${keys}" ]] || { log_err "this cuemix-update has no release signing key for version ${version} on a host that runs ${INSTALLED} (README, Updating)"; return 1; }
+  command -v minisign >/dev/null 2>&1 || { log_err "minisign is not installed (apt-get install minisign)"; return 1; }
+  while IFS= read -r key; do
+    comment="$(unprivileged minisign -V -P "${key}" -m "${file}" -x "${file}.minisig" -Q 2>/dev/null </dev/null)" || continue
+    if [[ "${comment}" == "cuemix-web ${name}" ]]; then
+      return 0
+    fi
+  done <<<"${keys}"
+  return 1
+}
+
 fetch_payload() {
   local tarball="cuemix-web-${TAG}-${TARGET}.tar.gz"
   local deb="cuemix-web-${TAG}-${TARGET}.deb"
@@ -571,8 +590,8 @@ fetch_payload() {
     PAYLOAD="${deb}"
     PAYLOAD_KIND="deb"
   fi
-  if ! verify_signature "${WORKDIR}/${PAYLOAD}" "${PAYLOAD}"; then
-    die "signature check failed for ${PAYLOAD}: it was not signed by the cuemix-web release key; nothing was installed"
+  if ! verify_signature "${WORKDIR}/${PAYLOAD}" "${PAYLOAD}" "${VERSION}"; then
+    die "signature check failed for ${PAYLOAD}: it was not signed under this name by a cuemix-web release key accepted for ${VERSION} (installed: ${INSTALLED}); nothing was installed"
   fi
   if ! (cd -- "${WORKDIR}" && sha256sum -c "${PAYLOAD}.sha256" >/dev/null); then
     die "sha256 verification failed for ${PAYLOAD}; nothing was installed"
@@ -680,6 +699,7 @@ rollback_after_failure() {
 do_check() {
   local current="" hint="sudo cuemix-update"
   current="$(installed_version)"
+  read_installed
   resolve_target
   log_info "installed: ${current}   available: ${VERSION} (${TAG}, channel ${CHANNEL})"
   if [[ -n "${STATUS_FILE}" ]]; then
@@ -722,10 +742,6 @@ tag_pinnable() {
   version_at_least "$1" "${FLOOR:-${MIN_VERSION}}"
 }
 
-# effective_floor : set FLOOR to MIN_VERSION, raised to the newest release's published floor
-# (MIN_VERSION_URL) when that one is higher. That file must carry a valid release signature
-# (min-version.minisig), is read at most 64 bytes and must be one plain X.Y.Z; a missing,
-# unsigned or malformed file keeps MIN_VERSION. Runs once.
 effective_floor() {
   local raw="" dir=""
   [[ -z "${FLOOR}" ]] || return 0
@@ -735,15 +751,18 @@ effective_floor() {
   if curl -fsSL --max-time 10 --max-filesize 64 -o "${dir}/min-version" "${MIN_VERSION_URL}" 2>/dev/null \
     && curl -fsSL --max-time 10 --max-filesize 4096 -o "${dir}/min-version.minisig" "${MIN_VERSION_URL}.minisig" 2>/dev/null; then
     chmod 0644 -- "${dir}/min-version" "${dir}/min-version.minisig"
-    if verify_signature "${dir}/min-version" "min-version"; then
-      raw="$(head -c 64 -- "${dir}/min-version" | tr -d '[:space:]')"
-    else
-      log_warn "the newest release's min-version is not signed by the release key; ignoring it"
+    raw="$(head -c 64 -- "${dir}/min-version" | tr -d '[:space:]')"
+    raw="${raw#v}"
+    if [[ ! "${raw}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      log_warn "the newest release's min-version is not one X.Y.Z version; ignoring it"
+      raw=""
+    elif ! verify_signature "${dir}/min-version" "min-version" "${raw}"; then
+      log_warn "the newest release's min-version is not signed by a release key accepted for that version; ignoring it"
+      raw=""
     fi
   fi
   rm -rf -- "${dir}"
-  raw="${raw#v}"
-  if [[ "${raw}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && version_at_least "v${raw}" "${MIN_VERSION}"; then
+  if [[ -n "${raw}" ]] && version_at_least "v${raw}" "${MIN_VERSION}"; then
     FLOOR="${raw}"
   fi
   if [[ "${FLOOR}" != "${MIN_VERSION}" ]]; then
@@ -858,7 +877,9 @@ do_rollback() {
 
 do_update() {
   local current="" tarball=""
-  current="$(installed_version)"
+  [[ -e "${BIN}" || -L "${BIN}" ]] || die "cuemix-web is not installed at ${BIN}; run deploy/linux-setup.sh first"
+  read_installed
+  current="${INSTALLED}"
   resolve_target
   log_info "installed: ${current}   available: ${VERSION} (${TAG})"
   effective_floor
@@ -893,9 +914,13 @@ do_update() {
   verify_new_binary
 
   log_step "Install ${VERSION}"
-  run install -m 0755 -- "${BIN}" "${PREV}.tmp"
-  run mv -f -- "${PREV}.tmp" "${PREV}"
-  log_info "previous binary kept as ${PREV} (${current})"
+  if [[ "${current}" == "unreadable" ]]; then
+    log_warn "the installed binary does not run; it is not kept as ${PREV}"
+  else
+    run install -m 0755 -- "${BIN}" "${PREV}.tmp"
+    run mv -f -- "${PREV}.tmp" "${PREV}"
+    log_info "previous binary kept as ${PREV} (${current})"
+  fi
   atomic_replace "${NEW_SRC}"
 
   log_step "Restart ${SERVICE} and check health"

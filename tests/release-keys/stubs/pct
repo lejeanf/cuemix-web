@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+case "$1" in
+  config) echo "net0: name=eth0,bridge=vmbr0" ;;
+  status) echo "status: running" ;;
+  push) install -D -m "${6:-0644}" -- "$3" "$4" ;;
+  exec) shift 3; exec "$@" ;;
+  *) exit 1 ;;
+esac
