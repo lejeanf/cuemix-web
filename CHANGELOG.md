@@ -18,6 +18,10 @@ need attention. Preset files carry `schema_version`; see
   step where it happened. No updater refresh is needed.
 
 ### Fixed
+- With a MOTU connected, loading a preset keeps the card's compressor, gate, reverb, sample rate and
+  clock source instead of showing the preset's values, which were never sent.
+- With a MOTU connected, OSC, WebSocket and API changes to settings the server cannot write are
+  refused instead of being shown as applied. Presets need no change.
 - An install is no longer shown as finished when the page reconnects before the updater has
   reported its result.
 - Clients that stop sending a request or stop reading a response are disconnected, so they can no

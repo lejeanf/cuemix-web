@@ -1011,16 +1011,15 @@ pub enum NoticeLevel {
     Warning,
 }
 
-/// Top-bar data: active preset and whether the live state diverges from it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub active_preset: Option<String>,
     pub modified: bool,
     pub connection: ConnectionStatus,
-    /// What the connected device reported about itself; `None` in demo mode
-    /// or before the first sync.
     #[serde(default)]
     pub device: Option<DeviceInfo>,
+    #[serde(default)]
+    pub writable: Vec<String>,
 }
 
 /// Identity and layout of the connected device, read from its state dump on
@@ -1171,7 +1170,14 @@ impl MotuState {
         Ok(self)
     }
 
-    /// Copy the recall-excluded fields (trims, +48V) from `live` into `self`.
+    pub fn take_from(&mut self, source: &MotuState, take: impl Fn(&Param) -> bool) {
+        for (mine, theirs) in self.all_params().iter().zip(source.all_params()) {
+            if take(mine) {
+                let _ = self.apply(&theirs);
+            }
+        }
+    }
+
     pub fn keep_excluded_from(&mut self, live: &MotuState) {
         self.main.db = live.main.db;
         self.control_room.phones_db = live.control_room.phones_db;
@@ -1735,11 +1741,10 @@ pub struct Preset {
 pub const PRESET_SCHEMA_VERSION: u32 = 2;
 
 impl Preset {
-    /// `● Modifié` indicator: live state diverges from this snapshot, ignoring
-    /// the fields a recall never restores (trims, +48V).
-    pub fn is_modified(&self, live: &MotuState) -> bool {
+    pub fn is_modified(&self, live: &MotuState, ignored: impl Fn(&Param) -> bool) -> bool {
         let mut expected = self.state.clone();
         expected.keep_excluded_from(live);
+        expected.take_from(live, ignored);
         &expected != live
     }
 }
@@ -1899,9 +1904,9 @@ mod tests {
             name: "default".into(),
             state: live.clone(),
         };
-        assert!(!preset.is_modified(&live));
+        assert!(!preset.is_modified(&live, |_| false));
         let _ = live.apply(&Param::Dim { on: true });
-        assert!(preset.is_modified(&live));
+        assert!(preset.is_modified(&live, |_| false));
     }
 }
 
@@ -2075,11 +2080,11 @@ mod recall_tests {
             state: MotuState::default(),
         };
         assert!(
-            !preset.is_modified(&live),
+            !preset.is_modified(&live, |_| false),
             "trims/48V never count as modified"
         );
         let _ = live.apply(&Param::Mono { on: true });
-        assert!(preset.is_modified(&live));
+        assert!(preset.is_modified(&live, |_| false));
 
         let mut next = preset.state.clone();
         next.keep_excluded_from(&live);
