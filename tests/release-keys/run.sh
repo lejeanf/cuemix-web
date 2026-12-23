@@ -18,7 +18,7 @@ DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd -- "${DIR}/../.." && pwd)"
 IMAGE="cuemix-release-keys-test"
 JOBS="${JOBS:-4}"
-SHARDS=("rules floor equality remember" "updater comments refresh installed" "next proxmox newer" "linux rollback requests hostside")
+SHARDS=("rules floor equality remember" "updater comments refresh installed" "next proxmox newer" "linux requests hostside rollback")
 MUTANTS=0
 OLD_HELPER=()
 
