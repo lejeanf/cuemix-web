@@ -1,4 +1,3 @@
-// All user-visible UI strings (English) live here.
 export const S = {
   appName: 'cuemix-web',
   modified: '● Modified',
@@ -10,7 +9,6 @@ export const S = {
   connecting: 'connecting',
   offline: 'offline',
   demo: 'Demo — no MOTU',
-  /** Short status label, always shown in demo mode (the full text is its accessible name). */
   demoShort: 'Demo',
   dismiss: 'Tap to dismiss',
   view: { simple: 'Simple', advanced: 'Advanced', toSimple: 'Switch to the Simple view', toAdvanced: 'Switch to the Advanced view', simpleHint: 'Volume remote for phones', advancedHint: 'Every control' },
@@ -110,7 +108,6 @@ export const S = {
     title: 'Advanced settings',
     tabsLabel: 'Settings sections',
     tabs: { plug: 'Speaker plug', osc: 'OSC', version: 'Version' },
-    /** Short labels for narrow phones. */
     short: { plug: 'Plug', osc: 'OSC', version: 'Version' },
   },
   plugState: { off: 'Speaker plug off', on: 'Speaker plug on', warming: 'Speaker plug warming up', error: 'Speaker plug error', unknown: 'Speaker plug state unknown' },
@@ -189,7 +186,13 @@ export const S = {
     },
   },
   update: {
-    installing: 'Installing… the page reconnects when the new version is running.',
+    steps: ['Waiting for the installer', 'Downloading and verifying', 'Restarting', 'Checking the new version', 'Done'],
+    progressTitle: (v: string | null) => (v ? `Installing ${v}` : 'Installing the update'),
+    updated: (v: string) => `v${v} is running.`,
+    noAnswer: 'No answer from the installer. Check the version later.',
+    showProgress: 'Show progress',
+    badgeDone: 'Updated',
+    hide: 'Hide',
     installingVersion: (v: string | null) => (v ? `Installing ${v}…` : 'Installing…'),
     requestFailed: 'Request failed',
     loading: 'Loading…',

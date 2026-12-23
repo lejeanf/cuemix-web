@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { compareVersions, parseSemver } from './semver';
 import { canPin, classicLatest, failedResult, installRequest, latestTag, prefsRequest, relation, visibleReleases, type Release, type UpdateInfo } from './update';
 import { DEV_BUILD, RELOAD_KEY, RELOAD_MEMORY, claimReload, handleStale, shouldReload } from './reload';
-import { installDone } from './updates.svelte';
 
 describe('semver', () => {
   it('parses tags with or without v', () => {
@@ -109,29 +108,6 @@ describe('classic install and last result', () => {
   });
 });
 
-describe('install progress', () => {
-  const info = (at: string | null): UpdateInfo => ({
-    installed: '0.6.0',
-    channel: 'stable',
-    enabled: true,
-    pending: false,
-    status: null,
-    last_result: at ? { code: 0, outcome: 'ok', at } : null,
-  });
-  it('waits while pending is already false and the result is unchanged', () => {
-    const w = { baseAt: 'a', version: 'v0.5.2', sawDown: false };
-    expect(installDone(w, info('a'), true)).toBe(false);
-  });
-  it('is done when last_result.at changes, also from no result at all', () => {
-    expect(installDone({ baseAt: 'a', version: null, sawDown: false }, info('b'), true)).toBe(true);
-    expect(installDone({ baseAt: null, version: null, sawDown: false }, info('b'), true)).toBe(true);
-  });
-  it('is done when the socket dropped and came back', () => {
-    expect(installDone({ baseAt: 'a', version: null, sawDown: true }, info('a'), true)).toBe(true);
-    expect(installDone({ baseAt: 'a', version: null, sawDown: true }, info('a'), false)).toBe(false);
-  });
-});
-
 describe('stale tab reload guard', () => {
   it('reloads only when the server differs', () => {
     expect(shouldReload('0.6.0', '0.7.0', [])).toBe(true);
@@ -184,7 +160,6 @@ describe('stale tab reload guard', () => {
     };
     expect(claimReload('0.6.0', '0.7.0', noRead)).toBe(false);
     expect(claimReload('0.6.0', '0.7.0', null)).toBe(false);
-    // a store that drops writes silently: the read-back catches it
     const dropping = { getItem: () => null, setItem: () => {} };
     expect(claimReload('0.6.0', '0.7.0', dropping)).toBe(false);
   });
@@ -195,7 +170,7 @@ describe('stale tab reload guard', () => {
       handleStale({ build, server: '0.7.0', storage: st, busy, reload: () => void calls.reload++, notify: () => void calls.notify++ });
     expect(run(true)).toBe('deferred');
     expect(calls).toEqual({ reload: 0, notify: 1 });
-    expect(st.m.size).toBe(0); // nothing recorded while deferred
+    expect(st.m.size).toBe(0);
     expect(run(false)).toBe('reloaded');
     expect(calls.reload).toBe(1);
     expect(run(false)).toBe('none');

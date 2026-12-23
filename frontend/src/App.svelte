@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { store, type Tab } from './lib/store.svelte';
   import { S } from './lib/strings';
   import TopBar from './components/TopBar.svelte';
@@ -13,6 +13,7 @@
   import Remote from './components/Remote.svelte';
   import AdvancedDialog from './components/AdvancedDialog.svelte';
   import PresetPicker from './components/PresetPicker.svelte';
+  import UpdateProgress from './components/UpdateProgress.svelte';
   import { updates } from './lib/updates.svelte';
 
   onMount(() => {
@@ -20,19 +21,21 @@
     return () => store.stop();
   });
 
-  /** The meter probe is a diagnostic view: shown with `?probe` or `#probe` in the URL. */
   const probe = /probe/.test(location.search + location.hash);
   const tabs: Tab[] = $derived(store.tabList(probe));
-  // A hidden tab (e.g. #reverb on a MOTU) falls back to the mixer.
   $effect(() => {
     if (!tabs.includes(store.tab)) store.tab = 'mixer';
   });
-  // A reload that waited for an open panel goes ahead once it is closed.
   $effect(() => {
     if (!store.panelOpen && store.reloadWaiting) store.checkStale();
   });
-  // A drop and reconnect during an install means the new version is running.
-  $effect(() => updates.noteSocket(store.socketOpen));
+  $effect(() => {
+    const open = store.socketOpen;
+    untrack(() => updates.noteSocket(open));
+  });
+  $effect(() => {
+    store.updateOpen = !!updates.job && !updates.job.hidden;
+  });
 </script>
 
 {#snippet tabIcon(t: Tab)}
@@ -65,8 +68,6 @@
 {/snippet}
 
 <div class="app" inert={store.panelOpen}>
-  <!-- Phones get the views in a bottom tab bar (same order and names as the iOS app's);
-       inside the app's web view (?embed) the native tab bar does that job. -->
   <TopBar phoneTabs={store.embed}>
     {#if !store.simple}{@render viewTabs(false)}{/if}
   </TopBar>
@@ -97,7 +98,6 @@
   {/if}
 </div>
 
-<!-- Panels and toasts sit outside the (inert while a panel is open) app. -->
 {#if store.presetsOpen}
   <PresetPicker />
 {/if}
@@ -106,7 +106,10 @@
   <AdvancedDialog />
 {/if}
 
-<!-- Errors are announced at once and stay until tapped; notices are polite and fade. -->
+{#if store.updateOpen}
+  <UpdateProgress />
+{/if}
+
 <div class="toasts">
   <div class="tq" role="alert">
     {#each store.c.toasts.filter((t) => !t.level) as t (t.id)}
@@ -125,7 +128,6 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    /* The visible height, following the phone browser's toolbars. */
     height: 100dvh;
   }
   .tabs {
@@ -146,7 +148,6 @@
     color: var(--text);
     border-bottom-color: var(--cyan);
   }
-  /* Bottom tab bar: phones only. */
   .bnav {
     display: none;
   }
@@ -203,7 +204,6 @@
     overflow: auto;
     padding: 8px max(10px, env(safe-area-inset-right, 0px)) 8px max(10px, env(safe-area-inset-left, 0px));
   }
-  /* No bottom bar in Simple view: keep clear of the home indicator. */
   .view.simple {
     padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   }
@@ -217,7 +217,6 @@
     gap: 6px;
     max-width: min(360px, 92vw);
   }
-  /* Phones: the bottom has the Control Room and the tab bar, so messages show under the header. */
   @media (max-width: 640px) {
     .toasts {
       top: calc(52px + env(safe-area-inset-top, 0px));

@@ -5,9 +5,8 @@
   import { admin } from '../lib/admin.svelte';
   import { S } from '../lib/strings';
   import { classicLatest, failedResult, localDateTime } from '../lib/update';
+  import { outcomeOf } from '../lib/updateProgress';
 
-  // GET /api/update (see src/web/update.rs), shared with the Version panel. Nothing shows
-  // unless the update units are installed on the server and a newer release exists.
   const info = $derived(updates.info);
   let open = $state(false);
   let root = $state<HTMLElement>();
@@ -20,7 +19,6 @@
     return () => clearInterval(t);
   });
 
-  // A reconnect after the install means the new version is running.
   $effect(() => {
     if (store.socketOpen) void refresh();
   });
@@ -29,10 +27,12 @@
   const available = $derived(!!latest && latest !== store.version);
   const failed = $derived(failedResult(info));
   const inProgress = $derived(updates.inProgress);
+  const job = $derived(updates.job);
+  const done = $derived(!!job && outcomeOf(job) === 'done');
 
   async function install() {
-    message = '';
-    message = (await updates.install()) ?? S.update.installing;
+    message = (await updates.install()) ?? '';
+    if (!message) open = false;
   }
 
   function outside(e: PointerEvent) {
@@ -42,10 +42,10 @@
 
 <svelte:window onpointerdown={outside} />
 
-{#if available || failed || inProgress}
+{#if available || failed || inProgress || job}
   <span class="wrap" bind:this={root}>
-    <button class="badge" class:warn={!!failed && !available && !inProgress} onclick={() => (open = !open)} aria-expanded={open}>
-      {#if inProgress}{S.update.badgeUpdating}{:else if available && latest}{S.update.badgeAvailable(latest)}{:else}{S.update.badgeFailed}{/if}
+    <button class="badge" class:warn={!!failed && !available && !inProgress && !done} onclick={() => (open = !open)} aria-expanded={open}>
+      {#if inProgress}{S.update.badgeUpdating}{:else if available && latest}{S.update.badgeAvailable(latest)}{:else if done}{S.update.badgeDone}{:else}{S.update.badgeFailed}{/if}
     </button>
     {#if open && info}
       <div class="pop" role="dialog" aria-label={S.update.popTitle}>
@@ -58,6 +58,7 @@
           </p>
         {/if}
         {#if inProgress}<p class="dim" role="status">{S.update.installingVersion(updates.installingVersion)}</p>{/if}
+        {#if job?.hidden}<p><button class="go" onclick={() => { open = false; updates.setHidden(false); }}>{S.update.showProgress}</button></p>{/if}
         {#if failed && !inProgress}
           <p class="err">{S.update.lastResult(failed.outcome, failed.code, failed.version ?? null, localDateTime(failed.at))}</p>
         {/if}

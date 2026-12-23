@@ -12,6 +12,15 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Added
+- An install started from the web UI shows its steps: waiting for the installer, downloading and
+  verifying, restarting, checking the new version, done. A failure or a rollback is marked on the
+  step where it happened. No updater refresh is needed.
+
+### Fixed
+- An install is no longer shown as finished when the page reconnects before the updater has
+  reported its result.
+
 ## [0.10.1] - 2026-12-23
 
 ### Added
