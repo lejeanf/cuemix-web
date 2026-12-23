@@ -1,5 +1,3 @@
-// Connection store: one WebSocket to `/ws`, reactive client state, optimistic
-// edits with a per-parameter 25 ms send throttle.
 import { meterBank } from './meters';
 import { hasMk5Meters, mk5MeterLevels } from './meterMap';
 import { handleStale } from './reload';
@@ -21,20 +19,17 @@ export type { Tab };
 export const RECONNECT_MIN_MS = 500;
 export const RECONNECT_MAX_MS = 8000;
 
-/** Exponential reconnect delay for attempt n (0-based): 0.5 s → 8 s. */
 export const reconnectDelay = (attempt: number): number =>
   Math.min(RECONNECT_MAX_MS, RECONNECT_MIN_MS * 2 ** attempt);
 
 export function wsUrl(loc: Pick<Location, 'protocol' | 'host' | 'pathname'>): string {
   const scheme = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-  // Relative to the page so it works behind a reverse proxy subpath.
   return `${scheme}//${loc.host}${apiUrl('ws', loc)}`;
 }
 
 const TABS: readonly Tab[] = ['mixer', 'input', 'output', 'reverb', 'probe'];
 const VIEW_KEY = 'cuemix.view';
 
-/** localStorage, or null when the browser blocks even looking at it. */
 export function safeStorage(): Storage | null {
   try {
     return localStorage;
@@ -42,20 +37,16 @@ export function safeStorage(): Storage | null {
     return null;
   }
 }
-/** Simple (phone remote) or advanced view: remembered per browser, phones start simple.
- *  `?simple` in the URL forces Simple for this load without saving it. */
 function initialSimple(): boolean {
   let stored: string | null = null;
   try {
     stored = localStorage.getItem(VIEW_KEY);
   } catch {
-    /* storage blocked: fall back to the screen size */
   }
   const narrow = typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 640px)').matches;
   return resolveSimple(launchFlags(), stored, narrow);
 }
 
-/** `?simple` / `?embed` of this page load (see lib/launch.ts). */
 function launchFlags() {
   return parseLaunchFlags(typeof location === 'undefined' ? '' : location.search);
 }
@@ -67,36 +58,25 @@ function initialTab(): Tab {
 class Store {
   c: ClientState = $state(initialClientState());
   socketOpen = $state(false);
-  /** Running server version (from `/api/health`). The web server never
-   *  contacts GitHub; release checks are a root timer (see UpdateBadge). */
   version: string | null = $state(null);
-  /** Tabs to show: the Reverb tab disappears on a MOTU while reverb is not written. */
   tabList(probe: boolean): Tab[] {
     return visibleTabs({ online: this.online, reverbWritable: isHwMapped('reverb_decay'), probe });
   }
-  /** Current view; `#mixer`, `#input`, `#output`, `#reverb` in the URL open it directly. */
   tab: Tab = $state(initialTab());
-  /** Phone remote (Main / Phones volume) instead of the full console. */
   simple = $state(initialSimple());
-  /** `?embed`: running inside the native app's web view (hides the view toggle and status dot). */
   embed = launchFlags().embed;
   setSimple(on: boolean): void {
     this.simple = on;
     try {
       localStorage.setItem(VIEW_KEY, on ? 'simple' : 'advanced');
     } catch {
-      /* not remembered, still applied */
     }
   }
-  /** The Advanced settings dialog (speaker plug, OSC, version tabs) is open. */
   advancedOpen = $state(false);
-  /** The tab it shows. */
   advancedTab: AdvancedTab = $state('plug');
-  /** Simple view preset picker (a sheet: recall takes a deliberate second tap). */
   presetsOpen = $state(false);
-  /** Latest raw meter frame (meter probe); not deep-reactive. */
+  updateOpen = $state(false);
   meterRaw: number[] | null = $state.raw(null);
-  /** Output patch table read from the card (prop 5010); null = unknown. */
   patch: number[] | null = $state.raw(null);
   bus = $state(0);
   dspChannel: number | null = $state(null);
@@ -125,11 +105,9 @@ class Store {
     return this.link === 'online';
   }
 
-  /** True for params the MOTU backend doesn't write yet (online only; demo mode stays live). */
   unmapped(p: Param['param']): boolean {
     return this.online && !isHwMapped(p);
   }
-  /** Controls for these params are greyed out and disabled so they don't look broken. */
   locked(p: Param['param']): boolean {
     return this.unmapped(p);
   }
@@ -138,12 +116,10 @@ class Store {
     return this.online && this.device && isHwReadOnly(p) ? S.readOnly : S.unmapped;
   }
 
-  /** What the connected MOTU reported about itself, or null. */
   get device(): DeviceInfo | null {
     return this.c.session.device ?? null;
   }
 
-  /** Strip name: user label, else the device's (pair) name, else `In N`. */
   stripName(ch: number, stereo = false): string {
     const own = this.label(ch)?.name;
     if (own) return own;
@@ -151,7 +127,6 @@ class Store {
     return (stereo && d?.stereo_names[ch]) || d?.input_names[ch] || `In ${ch + 1}`;
   }
 
-  /** Mixer strips: stereo pairs (left channel flagged by the device) share one strip. */
   get strips(): { ch: number; pair?: number }[] {
     const n = this.c.state?.topology.mixer_inputs ?? 0;
     const stereo = this.device?.stereo_inputs ?? [];
@@ -165,7 +140,6 @@ class Store {
     return out;
   }
 
-  /** Mix indices in display order (device order if it gives one). */
   get mixOrder(): number[] {
     const n = this.c.state?.mixes.length ?? 0;
     const order = (this.device?.mix_order ?? []).filter((i) => i < n);
@@ -173,7 +147,6 @@ class Store {
     return order;
   }
 
-  /** Mix tab name: user-set name, else the device's name, else `Mix N`. */
   mixName(i: number): string {
     const own = this.c.state?.mixes[i]?.name ?? '';
     if (own && own !== `Mix ${i + 1}`) return own;
@@ -187,7 +160,6 @@ class Store {
     return this.label(ch)?.name ?? (this.device?.input_names[ch] || `In ${ch + 1}`);
   }
 
-  // ----------------------------------------------------------- lifecycle ---
 
   start(): void {
     if (!this.stopped) return;
@@ -200,7 +172,6 @@ class Store {
     if (import.meta.env.DEV && new URLSearchParams(location.search).has('fakeMeters')) this.startFakeMeters();
   }
 
-  /** Back/forward or an edited `#tab` on an open page switches the view. */
   private onHash = (): void => {
     const t = tabFromHash(location.hash, TABS);
     if (t) this.tab = t;
@@ -213,10 +184,6 @@ class Store {
     this.refreshPlug();
   };
 
-  /** After unlock a socket can still read OPEN while dead. While online/demo
-   *  the server streams meters (~30/s): if nothing arrives within
-   *  LIVENESS_CHECK_MS of becoming visible, drop it without waiting for a
-   *  close handshake and reconnect at once. */
   private checkLiveness(): void {
     if (this.stopped || this.liveTimer) return;
     if (!needsLivenessCheck(this.ws ? this.ws.readyState : null, this.link)) return;
@@ -241,7 +208,6 @@ class Store {
     this.attempt = 0;
     this.connect();
   }
-  /** Open a new socket now (the server decides what a socket may do when it opens, e.g. after admin pairing). */
   renew(): void {
     if (this.stopped) return;
     if (this.ws) this.dropAndReconnect(this.ws);
@@ -255,13 +221,10 @@ class Store {
     if (e.persisted) this.reconnectNow();
   };
 
-  /** Page back from lock/background: reconnect now instead of waiting for the
-   *  backoff timer. One attempt at a time (a socket already connecting is left alone). */
   reconnectNow(): void {
     if (!shouldReconnectNow(this.stopped, this.ws ? this.ws.readyState : null)) return;
     if (this.retry) clearTimeout(this.retry);
     this.retry = null;
-    // Foreground reconnect: show "connecting", not "offline".
     this.attempt = 0;
     this.connect();
   }
@@ -296,13 +259,10 @@ class Store {
     if (tab === 'plug') this.refreshPlug();
   }
 
-  /** Build version of this page (overridable for tests). */
   buildVersion: string = __APP_VERSION__;
-  /** A server update was seen while a panel was open: the reload waits for it to close. */
   reloadWaiting = false;
-  /** Any modal panel is open (edits in it must not be lost to a reload). */
   get panelOpen(): boolean {
-    return this.advancedOpen || this.presetsOpen;
+    return this.advancedOpen || this.presetsOpen || this.updateOpen;
   }
 
   async refreshVersion(): Promise<void> {
@@ -316,13 +276,11 @@ class Store {
     this.checkStale();
   }
 
-  /** A tab that outlived a server update runs old code: reload it, once per server version, never while a panel is open. */
   checkStale(): void {
     let storage: Storage | null = null;
     try {
       storage = sessionStorage;
     } catch {
-      /* blocked */
     }
     const out = handleStale({
       build: this.buildVersion,
@@ -384,13 +342,11 @@ class Store {
       return;
     }
     if (ev.event === 'meters') {
-      // Hot path: bypass reactive state entirely, feed the canvas loop.
       meterBank.push(ev.levels);
       return;
     }
     applyEvent(this.c, ev);
     if (ev.event === 'error' || ev.event === 'notice') {
-      // Errors stay until tapped away; notices and warnings fade on their own.
       const t = this.c.toasts.find((x) => x.id === this.c.toastSeq);
       const ms = t ? toastTimeout(t) : null;
       if (t && ms !== null) setTimeout(() => this.dismissToast(t.id), ms);
@@ -411,7 +367,6 @@ class Store {
     }, 33);
   }
 
-  // ------------------------------------------------------------- sending ---
 
   private sendRaw(cmd: Command): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -421,17 +376,12 @@ class Store {
     return false;
   }
 
-  /**
-   * Optimistic set: update local state now, send at most every 25 ms per
-   * parameter (latest wins); `final` (pointerup, toggles) always sends at once.
-   */
   set(p: Param, final = false): void {
     if (!this.ready || !this.c.state) return;
     applyParam(this.c.state, p);
     this.sender.set(p, final);
   }
 
-  /** Drops a throttled `set` of this parameter that has not been sent yet. */
   cancelPending(p: Param): void {
     this.sender.cancel(p);
   }
@@ -439,7 +389,6 @@ class Store {
   loadPreset(name: string): void {
     this.sendRaw({ cmd: 'load_preset', name });
   }
-  /** Sends a preset file's JSON (any supported version) to be stored as `name` and recalled. */
   importPreset(name: string, text: string): void {
     this.sendRaw({ cmd: 'import_preset', name, text });
   }
@@ -459,17 +408,14 @@ class Store {
   setPresetInSimple(name: string, show: boolean): void {
     this.sendRaw({ cmd: 'set_preset_in_simple', name, show });
   }
-  /** Presets the Simple view lists (the Advanced view lists them all). */
   get simplePresets(): string[] {
     const hidden = new Set(this.c.presetsHidden);
     return this.c.presets.filter((p) => !hidden.has(p));
   }
-  /** Switch Monitor or Phones on/off; the server fades and reports back with a `power` event. */
   power(channel: PowerChannel, on: boolean): void {
     if (!this.ready) return;
     this.sendRaw({ cmd: 'power', channel, on });
   }
-  /** While a channel is off: choose the level its next On fades back to (it stays off). */
   setReturnLevel(channel: PowerChannel, db: number): void {
     if (!this.ready) return;
     this.sendRaw({ cmd: 'set_return_level', channel, db: Math.round(db) });
@@ -480,7 +426,6 @@ class Store {
   setOscSettings(settings: OscSettings): boolean {
     return this.sendRaw({ cmd: 'set_osc_settings', settings });
   }
-  /** Fires the plug's On or Off URL from the *saved* settings. */
   testSpeakerPlug(on: boolean): boolean {
     this.c.plugResult = null;
     return this.sendRaw({ cmd: 'test_speaker_plug', on });
@@ -491,25 +436,20 @@ class Store {
     this.sendRaw({ cmd: 'set_label', ch, label });
   }
 
-  // ------------------------------------------------------------- DSP ---
 
-  /** Strips 0..n-1 with an input EQ / compressor (the analog inputs). */
   hasDsp(ch: number): boolean {
     return ch >= 0 && ch < (this.c.state?.input_eq.length ?? 0);
   }
-  /** Inputs with a gate (the mic inputs). */
   hasGate(ch: number): boolean {
     return ch >= 0 && ch < (this.c.state?.gates.length ?? 0);
   }
 
-  /** The Reverb mix (its faders are the reverb sends): by device name, else the last mix. */
   get reverbMix(): number | null {
     const n = this.c.state?.mixes.length ?? 0;
     if (n === 0) return null;
     const i = this.device?.mix_names.indexOf('Reverb') ?? -1;
     return i >= 0 && i < n ? i : n - 1;
   }
-  /** Mixer input carrying the reverb return (left of its pair): by device name, else the last pair. */
   get reverbReturn(): number | null {
     const n = this.c.state?.topology.mixer_inputs ?? 0;
     const i = this.device?.stereo_names.indexOf('Reverb') ?? -1;
@@ -517,7 +457,6 @@ class Store {
     return n >= 2 ? n - 2 : null;
   }
 
-  /** Set fields of an input or output EQ band (one param per field, clamped like the server). */
   setEq(
     kind: 'input' | 'output',
     ch: number,
