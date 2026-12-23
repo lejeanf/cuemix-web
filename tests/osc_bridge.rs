@@ -1,7 +1,8 @@
 //! OSC bridge over real UDP on loopback.
 
 mod support;
-use support::osc::{collect, msg, send, sock, tmp};
+use support::osc::{collect, msg, send, sock};
+use support::tmp::{test_dir, TestDir};
 
 use cuemix_web::motu::fader::pos_to_gain;
 use std::net::SocketAddr;
@@ -18,12 +19,12 @@ struct Rig {
     engine: EngineHandle,
     bridge: SocketAddr,
     _trigger: engine::ShutdownTrigger,
-    _dir: std::path::PathBuf,
+    _dir: TestDir,
     _link: engine::DeviceLink,
 }
 
 async fn rig(tag: &str, targets: Vec<SocketAddr>) -> Rig {
-    let dir = tmp("osc", tag);
+    let dir = test_dir("osc", tag);
     let (engine, link, _task) =
         engine::start(EngineConfig::for_dir(Topology::default(), &dir)).await;
     let bridge = OscBridge::bind("127.0.0.1:0".parse().unwrap(), targets)

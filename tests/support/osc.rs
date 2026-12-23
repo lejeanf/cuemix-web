@@ -6,18 +6,6 @@ use std::time::Duration;
 use rosc::{OscMessage, OscPacket, OscType};
 use tokio::net::UdpSocket;
 
-/// Unique scratch directory (`cuemix-{prefix}-{tag}-{pid}-{nanos}`).
-pub fn tmp(prefix: &str, tag: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "cuemix-{prefix}-{tag}-{}-{nanos}",
-        std::process::id()
-    ))
-}
-
 pub async fn sock() -> UdpSocket {
     UdpSocket::bind("127.0.0.1:0").await.unwrap()
 }

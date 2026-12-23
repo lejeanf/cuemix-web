@@ -38,6 +38,7 @@ need attention. Preset files carry `schema_version`; see
 - Clients that stop sending a request or stop reading a response are disconnected, so they can no
   longer use up every connection and lock other devices out.
 - A device posing as the interface on the network can no longer exhaust the server's memory.
+- The fader conversions treat an infinite value as silence, never as full level.
   Automatic discovery now only accepts link-local (`169.254.x.x`) addresses; `[motu] ip` still
   accepts any address.
 

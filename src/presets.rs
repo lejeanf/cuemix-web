@@ -290,28 +290,16 @@ async fn write_atomic_mode(path: &Path, bytes: &[u8], private: bool) -> Result<(
     written
 }
 
-/// Unique scratch directory for a unit test (`cuemix-{prefix}-{tag}-{pid}-{nanos}`).
-#[cfg(test)]
-pub(crate) fn test_dir(prefix: &str, tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "cuemix-{prefix}-{tag}-{}-{nanos}",
-        std::process::id()
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::{ChannelLabel, Param};
+    use crate::test_tmp::test_dir;
 
     #[tokio::test]
     async fn delete_rename_and_the_simple_view_list() {
         let dir = test_dir("test", "manage");
-        let store = PresetStore::new(&dir);
+        let store = PresetStore::new(&*dir);
         let st = MotuState::new(crate::state::Topology::default());
         store.save("Evening", &st).await.unwrap();
         store.save("Live", &st).await.unwrap();
@@ -360,7 +348,7 @@ mod tests {
     #[tokio::test]
     async fn save_load_list() {
         let dir = test_dir("test", "presets");
-        let store = PresetStore::new(&dir);
+        let store = PresetStore::new(&*dir);
         assert_eq!(store.list().await.ok(), Some(vec![]));
         let mut state = MotuState::default();
         let _ = state.apply(&Param::Dim { on: true });
@@ -613,8 +601,8 @@ mod compat_tests {
 
     #[tokio::test]
     async fn labels_read_back_from_disk_are_validated() {
-        let dir =
-            std::env::temp_dir().join(format!("cuemix-labels-hostile-{}", std::process::id()));
+        use crate::test_tmp::test_dir;
+        let dir = test_dir("labels", "hostile");
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let file = dir.join("labels.json");
         let text = r##"{"channels":{

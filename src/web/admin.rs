@@ -356,14 +356,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_token_file_is_created_once_private_and_kept() {
-        let dir = std::env::temp_dir().join(format!(
-            "cuemix-admin-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or_default()
-        ));
+        let dir = crate::test_tmp::test_dir("admin", "token");
         let path = dir.join("admin-token");
         let (first, created) = load_or_create(&path).await.unwrap();
         assert!(created);

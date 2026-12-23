@@ -956,8 +956,8 @@ mod tests {
     use super::super::{start_with, DeviceEvent, DeviceLink, EngineConfig, EngineHandle, Envelope};
     use super::*;
     use crate::plug::{PlugFuture, PlugKind};
-    use crate::presets::test_dir;
     use crate::state::Topology;
+    use crate::test_tmp::{test_dir, TestDir};
     use std::sync::Mutex;
     use tokio::sync::broadcast;
 
@@ -1044,12 +1044,12 @@ mod tests {
         h: EngineHandle,
         link: DeviceLink,
         rx: broadcast::Receiver<Envelope>,
-        dir: PathBuf,
+        dir: TestDir,
         fake: Arc<FakePlug>,
     }
 
     async fn rig_in(
-        dir: PathBuf,
+        dir: TestDir,
         settings: Option<SpeakerPlugSettings>,
         fake: Arc<FakePlug>,
     ) -> Rig {
@@ -1064,7 +1064,7 @@ mod tests {
     }
 
     async fn rig_raw(
-        dir: PathBuf,
+        dir: TestDir,
         settings: Option<SpeakerPlugSettings>,
         fake: Arc<FakePlug>,
     ) -> Rig {
@@ -1202,10 +1202,6 @@ mod tests {
             };
             (main, phones)
         }
-
-        async fn cleanup(self) {
-            let _ = tokio::fs::remove_dir_all(self.dir).await;
-        }
     }
 
     fn changed_main(e: &ServerEvent) -> Option<f64> {
@@ -1263,7 +1259,6 @@ mod tests {
         // The remembered level reached the disk.
         let saved = r.saved().await;
         assert_eq!(saved.main, Some(-20.0));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1292,7 +1287,6 @@ mod tests {
         let _ = r.quiet_for(Duration::from_millis(10)).await;
         let saved = r.saved().await;
         assert_eq!(saved, Remembered::default());
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1303,7 +1297,6 @@ mod tests {
         r.collect_until_power(|m, _| m.on && m.fading.is_none())
             .await;
         assert_eq!(r.main_db().await, power::FADE_SAFE_DB);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1326,7 +1319,6 @@ mod tests {
             &e.event,
             ServerEvent::Power { main, .. } if main.fading == Some(FadeDir::In)
         )));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1340,7 +1332,6 @@ mod tests {
             .await;
         let saved = r.saved().await;
         assert_eq!(saved.main, Some(-20.0), "not the mid-fade level");
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1364,7 +1355,6 @@ mod tests {
         assert_eq!(r.main_db().await, -30.0);
         let saved = r.saved().await;
         assert_eq!(saved.main, None, "a knob move to a real level forgets");
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1378,7 +1368,6 @@ mod tests {
         let _ = r.quiet_for(Duration::from_millis(50)).await;
         let saved = r.saved().await;
         assert_eq!(saved.main, Some(-20.0));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1424,7 +1413,6 @@ mod tests {
         let later = r.quiet_for(Duration::from_secs(2)).await;
         assert!(later.iter().all(|e| changed_main(&e.event).is_none()));
         assert_eq!(r.main_db().await, -8.0);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1462,7 +1450,6 @@ mod tests {
         assert_eq!((phones.return_db, main.return_db), (Some(-30.0), None));
         // Phones never use the plug.
         assert!(r.fake.calls().is_empty());
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1493,10 +1480,9 @@ mod tests {
             .unwrap();
         r.collect_until_power(|_, p| p.return_db == Some(power::FADE_SAFE_DB))
             .await;
-        // Out of range is refused before the engine.
+        assert_eq!(r.saved().await.phones, None);
         assert!(ret(PowerChannel::Main, 3.0).validate().is_err());
         assert!(ret(PowerChannel::Main, f64::NAN).validate().is_err());
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1517,7 +1503,6 @@ mod tests {
             .collect_until_power(|m, _| m.on && m.fading.is_none())
             .await;
         assert_eq!(again.main_db().await, -14.0);
-        again.cleanup().await;
     }
 
     // ------------------------------------------------------ the speaker plug ---
@@ -1566,7 +1551,6 @@ mod tests {
         let (main, _) = r.power_event().await;
         assert_eq!(main.plug, Some(PlugState::On));
         assert_eq!(r.main_db().await, power::FADE_SAFE_DB);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1607,7 +1591,6 @@ mod tests {
         );
         let (main, _) = r.power_event().await;
         assert_eq!(main.plug, Some(PlugState::Error));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1628,7 +1611,6 @@ mod tests {
         assert!(events
             .iter()
             .any(|(_, e)| matches!(&e.event, ServerEvent::Power { main, .. } if !main.on && main.fading.is_none() && main.plug != Some(PlugState::Off))));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1643,7 +1625,6 @@ mod tests {
         assert!(later
             .iter()
             .all(|e| !matches!(e.event, ServerEvent::Notice { .. })));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1659,7 +1640,6 @@ mod tests {
         r.set(Param::MainVol { db: -30.0 }).await;
         let _ = r.quiet_for(Duration::from_secs(3)).await;
         assert!(r.fake.calls().is_empty());
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1686,7 +1666,6 @@ mod tests {
         let later = r.quiet_for(Duration::from_secs(3)).await;
         assert!(later.iter().all(|e| changed_main(&e.event).is_none()));
         assert_eq!(r.main_db().await, -100.0);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1703,7 +1682,6 @@ mod tests {
         let (main, _) = r.power_event().await;
         assert_eq!(main.plug, Some(PlugState::Off));
         assert_eq!(r.fake.calls().len(), 2);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1717,7 +1695,6 @@ mod tests {
             .await;
         assert!(r.fake.calls().is_empty());
         assert_eq!(r.main_db().await, -20.0);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1733,7 +1710,6 @@ mod tests {
             ServerEvent::Power { main, .. } if main.plug.is_some()
         )));
         assert!(r.fake.calls().is_empty());
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1745,7 +1721,6 @@ mod tests {
         r.set(Param::PhonesVol { db: -100.0 }).await;
         let _ = r.quiet_for(Duration::from_secs(1)).await;
         assert!(r.fake.calls().is_empty());
-        r.cleanup().await;
     }
 
     // ----------------------------------------------------- settings, test ---
@@ -1822,7 +1797,6 @@ mod tests {
         assert!(events.iter().any(
             |e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if *settings == good.view())
         ));
-        again.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1900,7 +1874,6 @@ mod tests {
         r.h.command(me, save(hostile)).await.unwrap();
         r.until(|e| matches!(e, ServerEvent::Error { message } if message.contains("password")))
             .await;
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1925,7 +1898,6 @@ mod tests {
             |e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if *settings == saved.view())
         ));
         // An invalid saved file would be dropped (plug off), not trusted.
-        r.cleanup().await;
         let bad = test_dir("power", "cfg-bad");
         let mut broken = plug_settings();
         broken.host = "bad host".into();
@@ -1937,7 +1909,6 @@ mod tests {
         assert!(init
             .iter()
             .any(|e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if !settings.enabled)));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1983,7 +1954,6 @@ mod tests {
                 ..
             }
         ));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1999,7 +1969,6 @@ mod tests {
             ServerEvent::SpeakerPlugResult { ok: false, .. }
         ));
         assert!(r.fake.calls().is_empty());
-        r.cleanup().await;
     }
 
     // ------------------------------------------------------------- the API ---
@@ -2048,7 +2017,6 @@ mod tests {
         assert_eq!(s.main.db, -12.0);
         assert!(s.main.on && s.main.plug.is_none());
         assert_eq!(s.motu.status, crate::motu::client::ConnectionStatus::Online);
-        r.cleanup().await;
     }
 
     // --------------------------------------------- the audit's follow-ups ---
@@ -2108,7 +2076,6 @@ mod tests {
             .any(|(_, e)| matches!(&e.event, ServerEvent::Notice { .. })));
         let _ = r.quiet_for(Duration::from_secs(3)).await;
         assert!(r.fake.calls().is_empty());
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2134,7 +2101,6 @@ mod tests {
         assert_eq!(r.fake.calls().len(), 1, "only the request already made");
         let (main, _) = r.power_event().await;
         assert_eq!((main.fading, main.plug), (None, Some(PlugState::Unknown)));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2171,7 +2137,6 @@ mod tests {
         r.collect_until_power(|m, _| !m.on && m.fading.is_none())
             .await;
         assert_eq!(r.saved().await, Remembered::default());
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2201,7 +2166,6 @@ mod tests {
         assert!(calls[1].1 - t0 >= Duration::from_millis(1000));
         let (main, _) = r.power_event().await;
         assert_eq!(main.plug, Some(PlugState::Off));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2218,7 +2182,6 @@ mod tests {
         r.collect_until_power(|m, _| m.on && m.fading.is_none())
             .await;
         assert_eq!(r.fake.calls().len(), 1);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2266,7 +2229,6 @@ mod tests {
             assert!(!ok && message.contains("try again"), "{message}");
         }
         assert_eq!(r.fake.calls().len(), 2, "the sequence's own request only");
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2296,7 +2258,6 @@ mod tests {
             .unwrap();
         r.until(|e| changed_main(e) == Some(-9.0)).await;
         assert_eq!(r.saved().await.main, None);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2324,7 +2285,6 @@ mod tests {
             -20.0,
             "the fade in ran to the remembered level"
         );
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2355,7 +2315,6 @@ mod tests {
         assert!(message.contains("superseded"), "{message}");
         let events = r.h.initial_events().await.unwrap();
         assert!(events.iter().any(|e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if settings.host == "fast.example")));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2378,7 +2337,6 @@ mod tests {
         let (main, _) = r.power_event().await;
         assert_eq!((main.fading, main.plug), (None, Some(PlugState::Unknown)));
         assert_eq!(r.fake.calls().len(), 1);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2406,7 +2364,6 @@ mod tests {
         // warm-up 2 s, then 80 dB back up to the level it had.
         assert_eq!(*end - t0, Duration::from_millis(2000 + 960));
         assert_eq!(r.main_db().await, -20.0);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2436,7 +2393,6 @@ mod tests {
         let _ = r.quiet_for(Duration::from_secs(3)).await;
         assert!(r.fake.calls().is_empty(), "neither off nor on was sent");
         assert_eq!(r.main_db().await, -20.0);
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2450,7 +2406,6 @@ mod tests {
         r.collect_until_power(|m, _| m.plug == Some(PlugState::Off))
             .await;
         assert_eq!(r.fake.calls()[0].1 - t0, Duration::from_millis(960 + 50));
-        r.cleanup().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -2465,6 +2420,5 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, ServerEvent::SpeakerPlug { settings, .. } if !settings.enabled)));
-        r.cleanup().await;
     }
 }

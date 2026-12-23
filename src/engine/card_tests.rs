@@ -1,12 +1,12 @@
 use super::*;
-use crate::presets::test_dir;
 use crate::state::{ClockSource, SampleRate, PREAMP_GAIN_MAX_DB};
+use crate::test_tmp::{test_dir, TestDir};
 
 struct Rig {
     engine: EngineHandle,
     link: DeviceLink,
     events: broadcast::Receiver<Envelope>,
-    dir: PathBuf,
+    dir: TestDir,
 }
 
 async fn rig(tag: &str) -> Rig {
@@ -79,10 +79,6 @@ impl Rig {
     fn sent(&mut self) -> Vec<Param> {
         std::iter::from_fn(|| self.link.commands.try_recv().ok()).collect()
     }
-
-    async fn close(self) {
-        let _ = tokio::fs::remove_dir_all(self.dir).await;
-    }
 }
 
 fn card_dump() -> Vec<Param> {
@@ -146,7 +142,6 @@ async fn recall_on_a_card_keeps_what_it_cannot_write() {
             Param::Mono { on: true },
         ]
     );
-    r.close().await;
 }
 
 #[tokio::test]
@@ -169,7 +164,6 @@ async fn modified_flag_ignores_what_a_recall_cannot_restore() {
     r.run(Command::Set(Param::Mono { on: false })).await;
     assert!(matches!(r.next().await.event, ServerEvent::Changed { .. }));
     assert!(r.live().await.1.modified);
-    r.close().await;
 }
 
 #[tokio::test]
@@ -186,7 +180,6 @@ async fn demo_recall_simulates_everything() {
             params: vec![Param::Dim { on: false }]
         }
     );
-    r.close().await;
 }
 
 #[tokio::test]
@@ -229,7 +222,6 @@ async fn card_refuses_writes_it_cannot_carry_out() {
         .is_err());
     assert_eq!(r.live().await.0, before);
     assert_eq!(r.sent(), Vec::new());
-    r.close().await;
 }
 
 #[tokio::test]
@@ -253,7 +245,6 @@ async fn identifying_a_card_drops_values_only_demo_could_set() {
     assert!(!state.control_room.speaker_b);
     assert!(!state.routing.matrix[0][0]);
     assert!(state.control_room.mono);
-    r.close().await;
 }
 
 #[tokio::test]
@@ -289,7 +280,6 @@ async fn session_lists_what_the_server_can_write() {
     ];
     expected.sort_unstable();
     assert_eq!(listed, expected);
-    r.close().await;
 }
 
 #[tokio::test]
@@ -314,7 +304,6 @@ async fn recall_clamps_a_hand_edited_preset() {
         ch: 0,
         db: PREAMP_GAIN_MAX_DB
     }));
-    r.close().await;
 }
 
 #[tokio::test]
@@ -346,5 +335,4 @@ async fn a_preset_for_another_topology_is_refused() {
     assert_eq!(r.live().await.0, before);
     assert_eq!(r.sent(), Vec::new());
     assert!(!r.dir.join("presets").join("imported.json").exists());
-    r.close().await;
 }
