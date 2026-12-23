@@ -12,6 +12,8 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-23
+
 ### Added
 - The updater and the setup scripts accept the new release key (`deploy/minisign-next.pub`, ID
   `0C1985ECA5045AF1`), which signs 1.0.0 and later. The current key stays valid for 0.x releases
