@@ -448,3 +448,76 @@ async fn shutdown_while_waiting_for_backoff_exits_promptly() {
         .await;
     h.stop().await;
 }
+
+async fn fake_card(frames: Vec<Vec<u8>>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        let frames = Arc::new(frames);
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let frames = frames.clone();
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                for f in frames.iter() {
+                    if ws.send(Message::Binary(f.clone().into())).await.is_err() {
+                        return;
+                    }
+                }
+                while let Some(Ok(_)) = ws.next().await {}
+            });
+        }
+    });
+    port
+}
+
+async fn first_outcome(h: &mut Harness) -> DeviceEvent {
+    h.wait_for(|e| {
+        matches!(
+            e,
+            DeviceEvent::Synced(_) | DeviceEvent::Status(ConnectionStatus::Demo)
+        )
+    })
+    .await
+}
+
+fn talkback_frame(extra: usize) -> Vec<u8> {
+    let mut f = vec![0x20, 0x01, 0x00, 0x00, 0x01];
+    f.resize(5 + extra, 0);
+    f
+}
+
+async fn refused(frames: Vec<Vec<u8>>) {
+    let mut h = start_client(fake_card(frames).await);
+    assert_eq!(
+        first_outcome(&mut h).await,
+        DeviceEvent::Status(ConnectionStatus::Demo)
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn an_oversized_card_message_drops_the_link() {
+    refused(vec![talkback_frame(1024 * 1024)]).await;
+}
+
+#[tokio::test]
+async fn a_dump_with_too_many_frames_drops_the_link() {
+    refused(vec![talkback_frame(0); 40_000]).await;
+}
+
+#[tokio::test]
+async fn a_dump_with_too_many_bytes_drops_the_link() {
+    refused(vec![talkback_frame(60_000); 100]).await;
+}
+
+#[tokio::test]
+async fn a_dump_larger_than_the_real_one_still_syncs() {
+    let mut h = start_client(fake_card(vec![talkback_frame(32); 10_000]).await);
+    assert!(matches!(first_outcome(&mut h).await, DeviceEvent::Synced(p) if p.is_empty()));
+    h.stop().await;
+}

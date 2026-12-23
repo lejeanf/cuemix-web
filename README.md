@@ -44,7 +44,7 @@ Source of truth: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8 (Q3) and [`d
 - Native units in state, presets and JSON (`gain` for mix faders, `db` for main, phones and preamps). The `0..1` fader position exists only at the edges: OSC and the UI fader.
 - Hardware-priority sync: on (re)connection the device pushes its full state, which is applied and broadcast. The server never writes its own state back to the device on reconnect.
 - Per-parameter throttle toward the device (40 msg/s by default, last value always sent).
-- Device discovery: explicit IP, then mDNS (provisional), then the ARP table plus a TCP probe.
+- Device discovery: explicit IP, then mDNS (provisional), then the ARP table plus a TCP probe. Discovered devices must have a link-local (`169.254.x.x`) address; set `[motu] ip` for any other.
 - Offline demo mode when the device is absent, plus presets and channel labels.
 - Single binary with the UI embedded (`rust-embed`), running as non-root.
 

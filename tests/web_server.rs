@@ -1130,3 +1130,77 @@ async fn admin_token_off_changes_nothing() -> Result<(), Box<dyn std::error::Err
     assert_ne!(r.status, 401);
     Ok(())
 }
+
+async fn closed_within(s: &mut TcpStream, limit: Duration) -> bool {
+    let mut buf = [0u8; 4096];
+    tokio::time::timeout(limit, async {
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn stalled_request_bodies_are_dropped_and_monitor_can_still_be_switched_off(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = harness("slow-body").await?;
+    let head = "POST /api/v1/command HTTP/1.1\r\nHost: localhost\r\n\
+                Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{";
+    let mut stalled = Vec::new();
+    for _ in 0..256 {
+        let mut s = TcpStream::connect(h.addr).await?;
+        s.write_all(head.as_bytes()).await?;
+        stalled.push(s);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let off = r#"{"cmd":"power","channel":"main","on":false}"#;
+    assert!(post(&h, off, &[]).await.is_err(), "every slot is taken");
+    for (i, s) in stalled.iter_mut().enumerate() {
+        assert!(
+            closed_within(s, Duration::from_secs(25)).await,
+            "stalled connection {i} is still open"
+        );
+    }
+    let (status, v) = post(&h, off, &[]).await?;
+    assert_eq!((status, &v["ok"]), (200, &Value::Bool(true)), "{v}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_client_that_never_reads_its_responses_is_dropped(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const REQUESTS: usize = 40_000;
+    let h = harness("slow-read").await?;
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.set_recv_buffer_size(4096)?;
+    let (mut read, mut write) = socket.connect(h.addr).await?.into_split();
+    let writer = tokio::spawn(async move {
+        let all = "GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(REQUESTS);
+        let _ = write.write_all(all.as_bytes()).await;
+        write
+    });
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    let mut raw = Vec::new();
+    let drained = tokio::time::timeout(Duration::from_secs(30), read.read_to_end(&mut raw)).await;
+    assert!(drained.is_ok(), "the connection is still open");
+    let answered = raw.windows(12).filter(|w| w == b"HTTP/1.1 200").count();
+    assert!(
+        answered < REQUESTS,
+        "all {answered} responses were delivered"
+    );
+    writer.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_connection_is_dropped() -> Result<(), Box<dyn std::error::Error>> {
+    let h = harness("silent").await?;
+    let mut s = TcpStream::connect(h.addr).await?;
+    assert!(closed_within(&mut s, Duration::from_secs(20)).await);
+    Ok(())
+}

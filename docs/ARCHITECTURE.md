@@ -493,6 +493,10 @@ Trois acteurs, chacun avec ses droits :
   connexion puis chaque changement. Le client collecte chaque trame jusqu'à **500 ms sans trame
   non-mètre** (les mètres, prop `6000`, défilent en continu), plafond **5 s**, identifie
   l'appareil (`Identified`), décode le dump avec ce layout, puis `Synced` → `Snapshot` à tous. On ne réécrit jamais l'état au matériel à la reconnexion.
+* **Données de la carte non fiables** : une adresse découverte (annonce, mDNS, ARP) doit être `169.254.x.x` ;
+  seul `[motu].ip` peut désigner une autre adresse. Message WebSocket ≤ 64 KiB ; dump de connexion ≤ 32 768
+  trames et 4 MiB (la carte réelle en envoie ≈ 2 500), sinon le lien est coupé. Dimensions bornées : 16 mixes,
+  64 entrées de mixer, 16 préamplis (micros ≤ préamplis), 64 × 64 au routage ; textes coupés à 32 octets.
 * **Mode démo** : MOTU absente → `Demo`, état en mémoire ; les commandes sont drainées.
   Sur un hôte Proxmox, le lien MOTU doit rester sur le pont isolé : règle `udev` + hook `post-up` + minuteur `systemd` de 30 s (`cuemix-motu-bridge --all`), et NetworkManager (s'il tourne) l'ignore (`NM_UNMANAGED`, `nmcli device set … managed no`) ; sinon ses réactivations détachent le lien et l'application retombe en démo. Voir `docs/HANDOFF.md` §6.1.
 * **Throttling** : par paramètre, 1re valeur immédiate puis ≤ 1 / 25 ms, valeurs intermédiaires
@@ -553,6 +557,9 @@ Trois acteurs, chacun avec ses droits :
   quand `[web] admin_token = "auto"` (voir `src/web/admin.rs`).
 * **Limites** : boucle d'acceptation propre (`serve`, hyper HTTP/1 + `hyper-util`, déjà tirés par axum ;
   `axum::serve` n'a pas de délai de lecture des en-têtes) : **10 s** pour envoyer les en-têtes (attaque « slowloris »),
+  **10 s** pour envoyer le corps (`BODY_TIMEOUT`, compté depuis les en-têtes), **20 s** pour recevoir une réponse
+  (`RESPONSE_TIMEOUT`, de la première écriture au tampon vidé ; la connexion est alors fermée) : `web/limits.rs`.
+  Pas de plafond HTTP par adresse (derrière un proxy, tous les clients partagent la sienne),
   **256** connexions HTTP servies à la fois (au-delà, la nouvelle connexion est fermée), WebSockets limités à **64**
   au total et **16** par adresse client (503 au-delà ; adresse = `X-Forwarded-For` si `trust_forwarded_headers`),
   **200** présets (nouveau nom refusé au-delà, écrasement toujours permis). Pont OSC : un datagramme dont la source

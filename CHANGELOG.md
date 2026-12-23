@@ -20,6 +20,11 @@ need attention. Preset files carry `schema_version`; see
 ### Fixed
 - An install is no longer shown as finished when the page reconnects before the updater has
   reported its result.
+- Clients that stop sending a request or stop reading a response are disconnected, so they can no
+  longer use up every connection and lock other devices out.
+- A device posing as the interface on the network can no longer exhaust the server's memory.
+  Automatic discovery now only accepts link-local (`169.254.x.x`) addresses; `[motu] ip` still
+  accepts any address.
 
 ## [0.10.1] - 2026-12-23
 

@@ -1,21 +1,3 @@
-//! MOTU WebSocket client.
-//!
-//! - connects to `ws://<motu_ip>:<port>` (binary frames from [`super::protocol`]);
-//! - on (re)connect applies **Option A - hardware priority**: the device dump is
-//!   collected during a sync window, then
-//!   [`DeviceEvent::Synced`] carries every decoded param; the engine applies them
-//!   on top of its state (unreported fields are kept). The device pushes its
-//!   full state unprompted on connect (`docs/MOTU-PROTOCOL.md`): every frame
-//!   is collected until `sync_window` passes without a non-meter frame (max 5 s);
-//! - throttles outgoing commands **per parameter** ([`super::throttle`]) and
-//!   always delivers the last value, then paces **every frame** through one
-//!   aggregate [`Pacer`] (one frame per [`MIN_FRAME_SPACING`]) so the device
-//!   never closes the socket on write bursts;
-//! - tries every discovery candidate in turn ([`discovery::discover`]);
-//! - falls back to [`ConnectionStatus::Demo`] when the device is absent and
-//!   retries with exponential backoff (1 s up to 10 s); `Connecting` is only
-//!   reported for the first attempt and after losing a connection.
-
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -25,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::{sleep, sleep_until, timeout, Instant};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
 
 use super::discovery;
 use super::identify;
@@ -37,50 +20,35 @@ use crate::config::Config;
 use crate::engine::{DeviceEvent, DeviceLink, Shutdown};
 use crate::state::{DeviceInfo, Param, Topology};
 
-/// Link state reported to every client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionStatus {
-    /// Talking to real hardware.
     Online,
-    /// Discovery / handshake in progress.
     Connecting,
-    /// No hardware: simulated in-memory state (offline demo mode).
     #[default]
     Demo,
 }
 
-/// Initial sync ends after this long without a non-meter frame.
 pub const DEFAULT_SYNC_WINDOW: Duration = Duration::from_millis(500);
-/// Upper bound of the initial sync (the device streams meters forever).
 pub const SYNC_MAX: Duration = Duration::from_secs(5);
-/// Meter stream property (motu-mk5-linux `METERS_ID`; format still unknown).
 pub const METERS_PROP_ID: u16 = 6000;
-/// Output patch property (`fpga_patch`): one byte per destination, read-only.
 pub const PATCH_PROP_ID: u16 = 5010;
-/// Largest patch table accepted (the mk5 has 80 entries; guards bad indexes).
 const PATCH_MAX: usize = 256;
-/// Minimum spacing between two raw meter frames forwarded to the engine.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const MAX_DUMP_FRAMES: usize = 32 * 1024;
+const MAX_DUMP_BYTES: usize = 4 * 1024 * 1024;
 const METER_RAW_INTERVAL: Duration = Duration::from_millis(33);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(10);
 
-/// Property table seen by the client (injectable for tests).
 pub trait PropCodec: Send + Sync + 'static {
-    /// Payload kind of a property, `None` if unknown.
     fn kind_of(&self, prop_id: u16) -> Option<ValueKind>;
-    /// Effective param to wire frames (empty = no hardware mapping).
     fn encode(&self, param: &Param) -> Result<Vec<Frame>, ProtocolError>;
-    /// Hardware frame to param, `None` if unmapped.
     fn decode(&self, frame: &Frame) -> Option<Param>;
-    /// Identify the device from the raw frames of its initial dump (layout
-    /// needed to decode the mix matrix). `None` = unknown, defaults stay.
     fn identify(&self, _frames: &[Vec<u8>]) -> Option<DeviceInfo> {
         None
     }
-    /// Like [`PropCodec::encode`], with the identified device layout (needed
-    /// for the mix matrix).
     fn encode_with(
         &self,
         param: &Param,
@@ -88,13 +56,11 @@ pub trait PropCodec: Send + Sync + 'static {
     ) -> Result<Vec<Frame>, ProtocolError> {
         self.encode(param)
     }
-    /// Like [`PropCodec::decode`], with the identified device layout.
     fn decode_with(&self, frame: &Frame, _device: Option<&DeviceInfo>) -> Option<Param> {
         self.decode(frame)
     }
 }
 
-/// Codec backed by [`super::props`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DefaultCodec;
 
@@ -141,12 +107,10 @@ impl PropCodec for DefaultCodec {
     }
 }
 
-/// Everything the client needs, detached from [`Config`].
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     pub explicit_ip: Option<IpAddr>,
     pub port: u16,
-    /// Interface carrying the MOTU link (ARP filter); `None` = any.
     pub interface: Option<String>,
     pub topology: Topology,
     pub throttle_interval: Duration,
@@ -169,12 +133,10 @@ impl ClientConfig {
     }
 }
 
-/// Run the client with the real property table until `shutdown` triggers.
 pub async fn run(cfg: ClientConfig, link: DeviceLink, shutdown: Shutdown) {
     run_with_codec(cfg, DefaultCodec, link, shutdown).await;
 }
 
-/// Run the client with an injected codec (tests).
 pub async fn run_with_codec<C: PropCodec>(
     cfg: ClientConfig,
     codec: C,
@@ -183,8 +145,6 @@ pub async fn run_with_codec<C: PropCodec>(
 ) {
     let mut status = StatusTracker::new(link.events.clone());
     let mut backoff = BACKOFF_START;
-    // `Connecting` only for the first attempt and after losing a connection:
-    // retries while offline stay `Demo` (no Demo <-> Connecting flapping).
     let mut announce_connecting = true;
     loop {
         if shutdown.is_triggered() {
@@ -215,7 +175,6 @@ pub async fn run_with_codec<C: PropCodec>(
     }
 }
 
-/// Client WebSocket type.
 pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 enum Guarded<T> {
@@ -223,8 +182,6 @@ enum Guarded<T> {
     Stop,
 }
 
-/// Await `fut` while discarding engine commands (the engine must never block)
-/// and watching for shutdown / engine termination.
 async fn guarded<T>(
     fut: impl Future<Output = T>,
     link: &mut DeviceLink,
@@ -261,12 +218,14 @@ async fn connect(
     guarded(attempt, link, shutdown).await
 }
 
-/// Try each address in order; the first successful WebSocket handshake wins,
-/// failures fall through to the next candidate.
 pub async fn connect_first(addrs: &[SocketAddr]) -> Option<(SocketAddr, Ws)> {
     for addr in addrs {
         let url = format!("ws://{addr}");
-        match timeout(CONNECT_TIMEOUT, connect_async(url.as_str())).await {
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_MESSAGE_BYTES));
+        let attempt = connect_async_with_config(url.as_str(), Some(limits), false);
+        match timeout(CONNECT_TIMEOUT, attempt).await {
             Ok(Ok((ws, _))) => {
                 tracing::info!(%url, "connected to MOTU");
                 return Some((*addr, ws));
@@ -278,7 +237,6 @@ pub async fn connect_first(addrs: &[SocketAddr]) -> Option<(SocketAddr, Ws)> {
     None
 }
 
-/// Emits `DeviceEvent::Status` only when the status changes.
 struct StatusTracker {
     tx: mpsc::Sender<DeviceEvent>,
     last: Option<ConnectionStatus>,
@@ -289,7 +247,6 @@ impl StatusTracker {
         Self { tx, last: None }
     }
 
-    /// `false` when the engine is gone.
     async fn set(&mut self, status: ConnectionStatus) -> bool {
         if self.last == Some(status) {
             return true;
@@ -300,23 +257,16 @@ impl StatusTracker {
 }
 
 enum SessionEnd {
-    /// Shutdown requested or engine gone: leave `run`.
     Stop,
-    /// Connection lost: reconnect.
     Lost,
 }
 
-/// Payload of a meter frame (`[6000][index][bytes…]`), if `bytes` is one.
 fn meter_payload(bytes: &[u8]) -> Option<&[u8]> {
     (bytes.get(..2) == Some(&METERS_PROP_ID.to_be_bytes()[..]))
         .then(|| bytes.get(HEADER_LEN..))
         .flatten()
 }
 
-/// Applies one patch frame (`[5010][index][bytes…]`) to `table`: the bytes
-/// replace the entries starting at destination `index`, so a full table
-/// (index 0, 80 bytes), a partial update and a single-entry frame all work.
-/// Returns whether `table` changed; non-patch or malformed frames change nothing.
 fn apply_patch_frame(table: &mut Vec<u8>, bytes: &[u8]) -> bool {
     if bytes.get(..2) != Some(&PATCH_PROP_ID.to_be_bytes()[..]) {
         return false;
@@ -366,7 +316,6 @@ fn decode_bytes<C: PropCodec>(
     }
 }
 
-/// Wire bytes of every frame of `param` (unencodable parts are logged and dropped).
 fn encode_frames<C: PropCodec>(
     codec: &C,
     param: &Param,
@@ -412,11 +361,8 @@ async fn session_inner<C: PropCodec>(
     shutdown: &mut Shutdown,
     status: &mut StatusTracker,
 ) -> SessionEnd {
-    // --- Option A: full sync (PROVISIONAL, see module docs) ---------------
-    // The device pushes its whole state unprompted on connect, then streams
-    // meters forever (docs/MOTU-PROTOCOL.md): the sync ends after
-    // `sync_window` without any non-meter frame, capped at SYNC_MAX.
     let mut dump: Vec<Vec<u8>> = Vec::new();
+    let mut dump_bytes = 0;
     let hard_deadline = Instant::now() + SYNC_MAX;
     let mut quiet_deadline = Instant::now() + cfg.sync_window;
     loop {
@@ -424,7 +370,6 @@ async fn session_inner<C: PropCodec>(
             () = shutdown.wait() => return SessionEnd::Stop,
             () = sleep_until(quiet_deadline.min(hard_deadline)) => break,
             cmd = link.commands.recv() => {
-                // State is about to be replaced by the hardware's: drop writes.
                 if cmd.is_none() {
                     return SessionEnd::Stop;
                 }
@@ -434,6 +379,11 @@ async fn session_inner<C: PropCodec>(
                     let is_meter = bytes.get(..2) == Some(&METERS_PROP_ID.to_be_bytes()[..]);
                     if !is_meter {
                         quiet_deadline = Instant::now() + cfg.sync_window;
+                        dump_bytes += bytes.len();
+                        if dump.len() >= MAX_DUMP_FRAMES || dump_bytes > MAX_DUMP_BYTES {
+                            tracing::warn!("MOTU state dump is implausibly large, dropping the link");
+                            return SessionEnd::Lost;
+                        }
                         dump.push(bytes.to_vec());
                     }
                 }
@@ -447,7 +397,6 @@ async fn session_inner<C: PropCodec>(
             "initial MOTU state dump did not settle within {SYNC_MAX:?}; using what was received"
         );
     }
-    // Identify first: decoding the mix matrix needs the device layout.
     let device = codec.identify(&dump);
     if let Some(info) = &device {
         tracing::info!(
@@ -489,7 +438,6 @@ async fn session_inner<C: PropCodec>(
         return SessionEnd::Stop;
     }
 
-    // --- steady state ------------------------------------------------------
     let mut throttle = Throttle::new(cfg.throttle_interval);
     let mut pacer = Pacer::new();
     let mut last_meter: Option<Instant> = None;
@@ -539,7 +487,6 @@ async fn session_inner<C: PropCodec>(
                         let now = Instant::now();
                         if last_meter.is_none_or(|t| now.duration_since(t) >= METER_RAW_INTERVAL) {
                             last_meter = Some(now);
-                            // Meters are disposable: drop rather than wait when the engine is busy.
                             let _ = link.events.try_send(DeviceEvent::MeterRaw(raw.to_vec()));
                         }
                         continue;
@@ -579,12 +526,9 @@ mod meter_tests {
         let mut t = Vec::new();
         assert!(apply_patch_frame(&mut t, &frame(0, &[46, 47, 48, 49])));
         assert_eq!(t, [46, 47, 48, 49]);
-        // Same content: unchanged.
         assert!(!apply_patch_frame(&mut t, &frame(0, &[46, 47, 48, 49])));
-        // Partial update from index 2.
         assert!(apply_patch_frame(&mut t, &frame(2, &[78, 79])));
         assert_eq!(t, [46, 47, 78, 79]);
-        // Single entry frame (index = destination).
         assert!(apply_patch_frame(&mut t, &frame(1, &[64])));
         assert_eq!(t, [46, 64, 78, 79]);
     }
