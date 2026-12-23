@@ -27,9 +27,10 @@ rule_in() {
 }
 
 check_key deploy/minisign.pub MINISIGN_PUBKEY
-check_key deploy/minisign-next.pub MINISIGN_PUBKEY_NEXT
-[[ "$(sed -n '2p' deploy/minisign.pub)" != "$(sed -n '2p' deploy/minisign-next.pub)" ]] ||
-	fail deploy/minisign-next.pub "minisign.pub and minisign-next.pub hold the same key"
+[[ ! -e deploy/minisign-next.pub ]] ||
+	fail deploy/minisign-next.pub "deploy/minisign-next.pub is left over: one release key signs every version"
+! grep -q '^MINISIGN_PUBKEY_NEXT=' deploy/cuemix-update.sh ||
+	fail deploy/cuemix-update.sh "MINISIGN_PUBKEY_NEXT is left over: one release key signs every version"
 rule="$(rule_in deploy/cuemix-update.sh)"
 [[ -n "${rule}" && "${rule}" == "$(rule_in deploy/lib/common.sh)" ]] ||
 	fail deploy/lib/common.sh "accepted_keys differs between deploy/cuemix-update.sh and deploy/lib/common.sh"

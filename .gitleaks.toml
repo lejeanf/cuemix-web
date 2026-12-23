@@ -15,14 +15,11 @@ paths = [
     '''docs/HANDOFF\.md''',
 ]
 
-# Two unpushed feature-branch commits carried generic RFC1918 *test fixtures*
-# (not the maintainer's network) in src/web/server.rs; they were replaced by
-# RFC 5737 addresses in the following commit. Scoped to these exact commits.
 [allowlist]
 description = "Historical test fixtures replaced by RFC 5737 addresses; the release signing PUBLIC keys"
 commits = [
-    "ee6c8394852a59e6b07efa624fa9ffdae5dc850c",
-    "875d164b62286b20256bf0c4a09db89d40df01a5",
+    "73e3fe896e448d16898c48d8e32fe24c5e974157",
+    "1d08fc98deb4328f15887702e1ec380b4771f84b",
 ]
 regexes = [
     '''^RWRZOG3ncoQ3MIA1BYQllxc2D4qv0XeyyLMmPiJjd5ksf5WpD3HLh7Jt$''',

@@ -3,14 +3,13 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: tests/release-keys/run.sh [--mutants] [--old-helper FILE]
+Usage: tests/release-keys/run.sh [--mutants]
 
 Runs the updater and the setup scripts in throwaway containers, against a fake
 GitHub and throwaway signing keys. Needs docker.
 
   --mutants          Break the code in each way listed in mutate.py; every
                      mutation must turn at least one check red.
-  --old-helper FILE  Use FILE as the updater installed before the new key.
 USAGE
 }
 
@@ -18,18 +17,12 @@ DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd -- "${DIR}/../.." && pwd)"
 IMAGE="cuemix-release-keys-test"
 JOBS="${JOBS:-4}"
-SHARDS=("rules floor equality remember" "updater comments refresh installed" "next proxmox newer" "linux requests hostside rollback")
+SHARDS=("rules floor equality remember" "updater comments refresh installed" "proxmox newer" "linux requests hostside rollback")
 MUTANTS=0
-OLD_HELPER=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mutants) MUTANTS=1 ;;
-    --old-helper)
-      [[ -f "${2:-}" ]] || { echo "--old-helper needs a file" >&2; exit 2; }
-      OLD_HELPER=(-v "$(cd -- "$(dirname -- "$2")" && pwd)/$(basename -- "$2"):/old-helper.sh:ro")
-      shift
-      ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -49,7 +42,7 @@ trap 'rm -rf -- "${LOGS:?}"; docker image rm "${IMAGE}" >/dev/null 2>&1 || true'
 run_groups() {
   local log="$1" mutation="$2"
   shift 2
-  docker run --rm -v "${REPO}:/repo:ro" ${OLD_HELPER[@]+"${OLD_HELPER[@]}"} "${IMAGE}" \
+  docker run --rm -v "${REPO}:/repo:ro" "${IMAGE}" \
     bash /repo/tests/release-keys/cases.sh "${mutation}" "$@" >"${LOGS}/${log}" 2>&1
 }
 
@@ -75,7 +68,7 @@ fi
 
 groups_for() {
   case "$1" in
-    updater-*) echo rules updater comments floor next installed remember newer requests hostside ;;
+    updater-*) echo rules updater comments floor installed remember newer requests hostside ;;
     linux-*) echo linux ;;
     proxmox-*) echo proxmox ;;
     *) echo rules linux proxmox ;;
@@ -117,7 +110,7 @@ for mutation in "${mutations[@]}"; do
   fi
   echo "caught    ${mutation}: ${red} checks red"
   sed -n 's/^group \(.*\): .* checks, \([1-9][0-9]*\) failed$/            \2 in \1/p' "${log}"
-  sed -n 's/^FAIL  \(.*\) (expected.*/              \1/p' "${log}" | grep -E '^ *(case|min-version|tag|linux|proxmox)' | head -n 6 || true
+  sed -n 's/^FAIL  \(.*\) (expected.*/              \1/p' "${log}" | head -n 6 || true
 done
 echo "mutations: ${#mutations[@]}, survived: ${survivors}"
 (( survivors == 0 ))

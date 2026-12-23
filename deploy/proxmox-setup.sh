@@ -526,7 +526,6 @@ CONF_DIR=/etc/cuemix-web
 STATE_DIR=/var/lib/cuemix-web
 MOTU_IFACE="${CUEMIX_MOTU_IFACE:-eth1}"
 PUBKEY="${CUEMIX_MINISIGN_PUBKEY:-}"
-PUBKEY_NEXT="${CUEMIX_MINISIGN_PUBKEY_NEXT:-}"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "${WORK}"' EXIT
 
@@ -595,8 +594,8 @@ install_release() {
   curl -fsSL -o "${WORK}/${asset}.minisig" "${base}/${asset}.minisig"
   [[ -n "${PUBKEY}" ]] || die "no release signing key was passed in"
   installed="$(installed_release "${BIN}" /etc/systemd/system/cuemix-web.service)"
-  verify_release "${WORK}/${asset}" "${asset}" "${TAG#v}" "${installed}" "${PUBKEY}" "${PUBKEY_NEXT}" \
-    || die "signature check failed for ${asset}: not signed under this name by a cuemix-web release key accepted for ${TAG} (installed: ${installed})"
+  verify_release "${WORK}/${asset}" "${asset}" "${PUBKEY}" \
+    || die "signature check failed for ${asset}: not signed under this name by the cuemix-web release key"
   floor="$(host_floor "${CUEMIX_MIN_VERSION:?}" /var/lib/cuemix-update/floor)"
   if version_newer "${floor}" "${TAG}"; then
     die "${TAG} is older than v${floor}, the oldest release with every security and serious bug fix; nothing was installed"
@@ -651,7 +650,7 @@ provision_container() {
   run pct push "${CTID}" "${CONFIG_EXAMPLE}" /root/cuemix-config.example.toml --perms 0644
   run pct push "${CTID}" "${UNIT_FILE}" /root/cuemix-web.service --perms 0644
   run pct push "${CTID}" "${UPDATE_SCRIPT}" /usr/local/sbin/cuemix-update --perms 0755
-  run pct exec "${CTID}" -- env CUEMIX_MOTU_IFACE=eth1 CUEMIX_FROM_SOURCE="${FROM_SOURCE}" CUEMIX_MIN_VERSION="$(tr -d '[:space:]' <"${SCRIPT_DIR}/min-version")" CUEMIX_MINISIGN_PUBKEY="$(release_pubkey)" CUEMIX_MINISIGN_PUBKEY_NEXT="$(key_in_file "${SCRIPT_DIR}/minisign-next.pub")" bash /root/cuemix-provision.sh
+  run pct exec "${CTID}" -- env CUEMIX_MOTU_IFACE=eth1 CUEMIX_FROM_SOURCE="${FROM_SOURCE}" CUEMIX_MIN_VERSION="$(tr -d '[:space:]' <"${SCRIPT_DIR}/min-version")" CUEMIX_MINISIGN_PUBKEY="$(release_pubkey)" bash /root/cuemix-provision.sh
   run pct exec "${CTID}" -- rm -f /root/cuemix-provision.sh
   push_update_units "${CTID}"
 }
