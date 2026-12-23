@@ -12,6 +12,8 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-23
+
 ### Added
 - An install started from the web UI shows its steps: waiting for the installer, downloading and
   verifying, restarting, checking the new version, done. A failure or a rollback is marked on the
