@@ -24,18 +24,11 @@ need attention. Preset files carry `schema_version`; see
   installed version newer than the latest release. Refresh the updater once per host
   (`proxmox-setup.sh --update`, or `linux-setup.sh --refresh-updater`) to get this.
 
-### Added
-- An install started from the web UI shows its steps: waiting for the installer, downloading and
-  verifying, restarting, checking the new version, done. A failure or a rollback is marked on the
-  step where it happened. No updater refresh is needed.
-
 ### Fixed
 - With a MOTU connected, loading a preset keeps the card's compressor, gate, reverb, sample rate and
   clock source instead of showing the preset's values, which were never sent.
 - With a MOTU connected, OSC, WebSocket and API changes to settings the server cannot write are
   refused instead of being shown as applied. Presets need no change.
-- An install is no longer shown as finished when the page reconnects before the updater has
-  reported its result.
 - Updates work when root runs with `umask 077`, the health check follows `[network] http_bind`, and
   a directory planted at an update request or result file no longer blocks updates.
 - Clients that stop sending a request or stop reading a response are disconnected, so they can no
@@ -43,6 +36,17 @@ need attention. Preset files carry `schema_version`; see
 - A device posing as the interface on the network can no longer exhaust the server's memory.
   Automatic discovery now only accepts link-local (`169.254.x.x`) addresses; `[motu] ip` still
   accepts any address.
+
+## [0.11.0] - 2026-12-23
+
+### Added
+- An install started from the web UI shows its steps: waiting for the installer, downloading and
+  verifying, restarting, checking the new version, done. A failure or a rollback is marked on the
+  step where it happened. No updater refresh is needed.
+
+### Fixed
+- An install is no longer shown as finished when the page reconnects before the updater has
+  reported its result.
 
 ## [0.10.1] - 2026-12-23
 
