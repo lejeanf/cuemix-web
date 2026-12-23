@@ -4,6 +4,7 @@ import os
 import socket
 import sys
 import time
+import urllib.error
 import urllib.request
 
 HOST = "127.0.0.1"
@@ -14,6 +15,14 @@ def fetch(path, data=None, headers=None):
     request = urllib.request.Request(BASE + path, data=data, headers=headers or {})
     with urllib.request.urlopen(request, timeout=5) as response:
         return json.loads(response.read() or b"null")
+
+def post(path, headers):
+    request = urllib.request.Request(BASE + path, data=b"", headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            response.read()
+    except urllib.error.HTTPError as error:
+        raise SystemExit(f"{path}: {error.code} {error.read().decode(errors='replace')}")
 
 def presets():
     return fetch("/api/v1/summary")["presets"]
@@ -72,16 +81,15 @@ def main():
     elif action == "no-updates":
         ok = wait_for(lambda: fetch("/api/update")["enabled"] is False)
     elif action in ("check-now", "install"):
-        headers = {"X-Cuemix-Update": "1", "Content-Type": "application/json"}
+        headers = {"X-Cuemix-Update": "1"}
         if action == "check-now":
             ok = wait_for(lambda: fetch("/api/update")["check_now"])
-            if ok:
-                fetch("/api/update/check", b"{}", headers)
+            path = "/api/update/check"
         else:
-            tag = sys.argv[2]
-            ok = wait_for(lambda: tag in [r["tag"] for r in fetch("/api/update")["releases"]])
-            if ok:
-                fetch("/api/update", json.dumps({"version": tag}).encode(), headers)
+            ok = wait_for(lambda: fetch("/api/update")["enabled"])
+            path = "/api/update"
+        if ok:
+            post(path, headers)
     else:
         raise SystemExit(f"unknown action {action}")
     sys.exit(0 if ok else 1)

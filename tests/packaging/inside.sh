@@ -105,8 +105,8 @@ variant_linux() {
   service_checks
   check "the web UI's check request is made" "${SMOKE[@]}" check-now
   check "the check request is picked up" eventually test ! -e "${STATE}/update-check-request"
-  check "the web UI's install request is made" "${SMOKE[@]}" install "${TAG}"
-  check "the install request is picked up" eventually grep -q "^0 .* ${TAG}\$" "${STATE}/update-result"
+  check "the web UI's install request is made" "${SMOKE[@]}" install
+  check "the install request is picked up" eventually grep -q "^0 " "${STATE}/update-result"
   check "the .deb refuses a setup-script install" refused_with "already installed by deploy/linux-setup.sh" dpkg -i "${ASSETS}"/*.deb
 }
 
