@@ -25,6 +25,10 @@ need attention. Preset files carry `schema_version`; see
   (`proxmox-setup.sh --update`, or `linux-setup.sh --refresh-updater`) to get this.
 
 ### Fixed
+- The **Version** tab has the check-for-updates button, so phones in the Simple view can
+  check now.
+- On phones in the Advanced view, the bottom **⋯** button also shows the version, the update
+  badge and the check-for-updates button.
 - With a MOTU connected, loading a preset keeps the card's compressor, gate, reverb, sample rate and
   clock source instead of showing the preset's values, which were never sent.
 - With a MOTU connected, OSC, WebSocket and API changes to settings the server cannot write are

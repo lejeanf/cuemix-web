@@ -11,7 +11,6 @@
   const main = $derived(store.state?.main.db ?? TRIM_MIN_DB);
   const off = $derived(!store.ready);
 
-  /** Phones: the DIM / MONO / A-B / Talkback buttons fold behind "More" to keep the bar short. */
   let more = $state(false);
   const mainPower = $derived(powerView(store.c.power, 'main', main));
   const phonesPower = $derived(powerView(store.c.power, 'phones', cr?.phones_db ?? TRIM_MIN_DB));
@@ -179,8 +178,6 @@
     font-variant-numeric: tabular-nums;
   }
   @media (max-width: 640px) {
-    /* Phones: Monitor and Phones, each with its on/off, on one row each; the buttons fold
-       behind "More" (also on the Output tab). Touch-sized targets. */
     .label,
     .ver {
       display: none;
@@ -197,11 +194,21 @@
     .cr.open .tg {
       display: flex;
     }
+    .cr.open .ver {
+      display: flex;
+      order: 6;
+      flex-basis: 100%;
+      justify-content: flex-end;
+      min-height: 40px;
+      font-size: 12px;
+    }
+    .ver :global(.wrap) {
+      order: 1;
+    }
     .tg .t {
       flex: 1;
       min-height: 40px;
     }
-    /* Both rows leave room for the More button, so sliders and on/off buttons line up. */
     .lvrow {
       flex: 0 0 calc(100% - 50px);
     }
@@ -236,7 +243,6 @@
       cursor: pointer;
     }
   }
-  /* Touch screens: controls at least 44 px tall (the mouse keeps the dense layout). */
   @media (pointer: coarse) {
     .t,
     .pw,

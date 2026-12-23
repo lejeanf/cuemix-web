@@ -1,12 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import CheckUpdatesButton from './CheckUpdatesButton.svelte';
   import { store } from '../lib/store.svelte';
   import { updates } from '../lib/updates.svelte';
   import { S } from '../lib/strings';
   import { canPin, classicLatest, failedResult, latestTag, localDateTime, relation, visibleReleases } from '../lib/update';
 
-  // Version panel (contract 0.7.0 B): choose a release to install. Same endpoints and
-  // progress as the update badge (the shared `updates` store).
   const info = $derived(updates.info);
   const pin = $derived(canPin(info));
   const showPre = $derived(info?.show_prerelease ?? false);
@@ -16,12 +15,9 @@
   const failed = $derived(failedResult(info));
   const classic = $derived(classicLatest(info));
 
-  /** Tag waiting for the "older than installed" confirmation. */
   let confirming = $state<string | null>(null);
-  /** This panel's own message (install result, prefs error). */
   let message = $state('');
 
-  // Once on open; the badge refreshes on reconnects.
   onMount(() => {
     void updates.refresh();
   });
@@ -48,7 +44,7 @@
   {#if !info}
     <p class="note" role="status">{!store.socketOpen ? S.dialog.noServer : updates.loadFailed ? S.update.requestFailed : S.update.loading}</p>
   {:else}
-    <p class="note"><strong>{S.version.installed}:</strong> v{info.installed}{#if localDateTime(info.status?.checked_at)} · {S.version.checked(localDateTime(info.status?.checked_at))}{/if}</p>
+    <p class="note"><strong>{S.version.installed}:</strong> v{info.installed} <CheckUpdatesButton />{#if localDateTime(info.status?.checked_at)} · {S.version.checked(localDateTime(info.status?.checked_at))}{/if}</p>
 
     {#if !info.enabled}
       <p class="note">{S.version.notEnabled}</p>
