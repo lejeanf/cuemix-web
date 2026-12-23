@@ -1,7 +1,10 @@
 //! Integration tests for the Axum server (`/ws`, `/api/health`, embedded UI).
 
+mod support;
+
 use std::net::SocketAddr;
 use std::time::Duration;
+use support::tmp::{test_dir, TestDir};
 
 use cuemix_web::engine::{self, shutdown_channel, DeviceLink, EngineConfig, ShutdownTrigger};
 use cuemix_web::state::Topology;
@@ -19,15 +22,9 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct Harness {
     addr: SocketAddr,
-    dir: std::path::PathBuf,
+    _dir: TestDir,
     _link: DeviceLink,
     _trigger: ShutdownTrigger,
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
 }
 
 async fn harness(tag: &str) -> Result<Harness, Box<dyn std::error::Error>> {
@@ -39,10 +36,7 @@ async fn harness_with(
     tag: &str,
     admin_token: Option<cuemix_web::web::admin::AdminToken>,
 ) -> Result<Harness, Box<dyn std::error::Error>> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("cuemix-web-{tag}-{}-{nanos}", std::process::id()));
+    let dir = test_dir("web", tag);
     let (handle, link, _task) =
         engine::start(EngineConfig::for_dir(Topology::default(), &dir)).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -65,7 +59,7 @@ async fn harness_with(
     ));
     Ok(Harness {
         addr,
-        dir,
+        _dir: dir,
         _link: link,
         _trigger: trigger,
     })
@@ -1202,5 +1196,77 @@ async fn a_silent_connection_is_dropped() -> Result<(), Box<dyn std::error::Erro
     let h = harness("silent").await?;
     let mut s = TcpStream::connect(h.addr).await?;
     assert!(closed_within(&mut s, Duration::from_secs(20)).await);
+    Ok(())
+}
+
+async fn admin_harness(tag: &str) -> Result<Harness, Box<dyn std::error::Error>> {
+    use cuemix_web::web::admin::AdminToken;
+    harness_with(tag, AdminToken::parse(&"5a".repeat(32))).await
+}
+
+#[tokio::test]
+async fn an_unpaired_device_still_moves_faders_with_the_admin_token_on(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = admin_harness("admin-faders").await?;
+    let mut mover = connect(&h).await?;
+    drain_initial(&mut mover).await?;
+    let mut watcher = connect(&h).await?;
+    drain_initial(&mut watcher).await?;
+    mover
+        .send(Message::text(r#"{"cmd":"set","param":"main_vol","db":-9}"#))
+        .await?;
+    loop {
+        let ev = next_json(&mut watcher).await?;
+        if ev["event"] == "changed" {
+            assert_eq!(ev["params"][0]["param"], "main_vol", "{ev}");
+            assert_eq!(ev["params"][0]["db"].as_f64(), Some(-9.0), "{ev}");
+            return Ok(());
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_admin_command_is_refused_to_an_unpaired_websocket(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = admin_harness("admin-commands").await?;
+    let mut ws = connect(&h).await?;
+    drain_initial(&mut ws).await?;
+    for command in [
+        r#"{"cmd":"set_speaker_plug","settings":{"enabled":false,"kind":"custom","host":"","switch_id":0,"on_url":"","off_url":"","username":"","warmup_ms":0,"off_delay_ms":0,"timeout_ms":1000}}"#,
+        r#"{"cmd":"test_speaker_plug","on":true}"#,
+        r#"{"cmd":"set_osc_settings","settings":{"listen":"127.0.0.1:19999","targets":[]}}"#,
+    ] {
+        ws.send(Message::text(command)).await?;
+        let ev = next_json(&mut ws).await?;
+        assert_eq!(ev["event"], "error", "{command}: {ev}");
+        assert!(
+            ev["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not paired"),
+            "{command}: {ev}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_routes_refuse_a_foreign_origin() -> Result<(), Box<dyn std::error::Error>> {
+    let h = admin_harness("admin-origin").await?;
+    let foreign = ("Origin", "http://evil.example");
+    let json = ("Content-Type", "application/json");
+    let good = format!(r#"{{"token":"{}"}}"#, "5a".repeat(32));
+    for (method, path, body) in [
+        ("GET", "/api/admin", None),
+        ("POST", "/api/admin/pair", Some(good.as_str())),
+        ("POST", "/api/admin/unpair", None),
+    ] {
+        let r = http_request(h.addr, method, path, &[foreign, json], body).await?;
+        assert_eq!(r.status, 403, "{method} {path}");
+        assert!(r.header("set-cookie").is_none(), "{method} {path}");
+        let own = ("Origin", "http://mixer.example.com:8443");
+        let r = http_request(h.addr, method, path, &[own, json], body).await?;
+        assert_eq!(r.status, 200, "{method} {path} from an allowed origin");
+    }
     Ok(())
 }
