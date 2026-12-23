@@ -12,6 +12,24 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-23
+
+### Changed
+- **One release key.** 1.0.0 and later are signed with the key in `deploy/minisign.pub`
+  (`0C1985ECA5045AF1`). The updater and the setup scripts accept no other key, so no 0.x
+  release installs over 1.x; `cuemix-update --rollback` still restores the kept binary. An
+  updater older than 0.10.1 refuses 1.0.0: refresh it once (README, *Updating*).
+- **Version floor raised to 1.0.0.** The web UI and `cuemix-update` no longer offer or install a
+  0.x release.
+
+### Security
+- **The published floor names its release.** `min-version` is signed with the release tag in
+  its trusted comment, and `cuemix-update` ignores a floor file signed for another tag, so an
+  older floor cannot be served in place of a newer one. Updaters of 0.11.0 and older ignore the
+  new file and keep their built-in floor until they are refreshed.
+
+Compatibility: `config.toml` and presets need no change.
+
 ## [0.11.0] - 2026-12-23
 
 ### Added

@@ -38,18 +38,9 @@ LOCK_FILE="/run/cuemix-update.lock"
 # The web service's state directory is writable by that unprivileged user, so root never
 # creates or writes a file there, it only renames finished files into it.
 PRIVATE_DIR="/var/lib/cuemix-update"
-# Oldest release that may be installed (the floor): anything older would bring back a
-# security hole or a serious bug that a later release fixed. Keep it equal to MIN_PIN_VERSION
-# in src/web/update.rs and to deploy/min-version (CI checks), and raise all three with every
-# release that fixes one. The newest release also publishes its floor as the `min-version`
-# asset, so an installed updater learns a higher floor without being reinstalled; that value
-# can only raise this one. Older releases need --version with --force, from a root shell.
-MIN_VERSION="0.7.2"
-MIN_VERSION_URL="https://github.com/${REPO}/releases/latest/download/min-version"
-# The floor in force (MIN_VERSION, or higher from MIN_VERSION_URL); set by effective_floor.
+MIN_VERSION="1.0.0"
 FLOOR=""
-MINISIGN_PUBKEY="RWRZOG3ncoQ3MIA1BYQllxc2D4qv0XeyyLMmPiJjd5ksf5WpD3HLh7Jt"
-MINISIGN_PUBKEY_NEXT="RWTxWgSl7IUZDBxrtECGrknytSBEpWhayE2Ih4+JE32hDyzpVFkezjGo"
+MINISIGN_PUBKEY="RWTxWgSl7IUZDBxrtECGrknytSBEpWhayE2Ih4+JE32hDyzpVFkezjGo"
 # Unprivileged account that runs a downloaded binary's --version check.
 CHECK_UID=65534
 CHECK_GID=65534
@@ -553,20 +544,16 @@ fetch_asset() {
 }
 
 accepted_keys() {
-  local version="$1" installed="$2" current="$3" next="$4"
-  local key_format='^RW[A-Za-z0-9+/]{54}$' major_0='^0\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-  if [[ "${next}" =~ ${key_format} ]]; then
-    printf '%s\n' "${next}"
-  fi
-  if [[ "${version}" =~ ${major_0} && ( "${installed}" == none || "${installed}" =~ ${major_0} ) && "${current}" =~ ${key_format} ]]; then
-    printf '%s\n' "${current}"
+  local key="$1" key_format='^RW[A-Za-z0-9+/]{54}$'
+  if [[ "${key}" =~ ${key_format} ]]; then
+    printf '%s\n' "${key}"
   fi
 }
 
 verify_signature() {
   local file="$1" name="$2" version="$3" keys="" key="" comment=""
-  keys="$(accepted_keys "${version}" "${INSTALLED}" "${MINISIGN_PUBKEY}" "${MINISIGN_PUBKEY_NEXT}")"
-  [[ -n "${keys}" ]] || { log_err "this cuemix-update has no release signing key for version ${version} on a host that runs ${INSTALLED} (README, Updating)"; return 1; }
+  keys="$(accepted_keys "${MINISIGN_PUBKEY}")"
+  [[ -n "${keys}" ]] || { log_err "this cuemix-update has no valid release signing key, so ${version} cannot be checked (README, Updating)"; return 1; }
   command -v minisign >/dev/null 2>&1 || { log_err "minisign is not installed (apt-get install minisign)"; return 1; }
   while IFS= read -r key; do
     comment="$(unprivileged minisign -V -P "${key}" -m "${file}" -x "${file}.minisig" -Q 2>/dev/null </dev/null)" || continue
@@ -591,7 +578,7 @@ fetch_payload() {
     PAYLOAD_KIND="deb"
   fi
   if ! verify_signature "${WORKDIR}/${PAYLOAD}" "${PAYLOAD}" "${VERSION}"; then
-    die "signature check failed for ${PAYLOAD}: it was not signed under this name by a cuemix-web release key accepted for ${VERSION} (installed: ${INSTALLED}); nothing was installed"
+    die "signature check failed for ${PAYLOAD}: it was not signed under this name by the cuemix-web release key (installed: ${INSTALLED}); nothing was installed"
   fi
   if ! (cd -- "${WORKDIR}" && sha256sum -c "${PAYLOAD}.sha256" >/dev/null); then
     die "sha256 verification failed for ${PAYLOAD}; nothing was installed"
@@ -743,21 +730,24 @@ tag_pinnable() {
 }
 
 effective_floor() {
-  local raw="" dir=""
+  local raw="" dir="" tag=""
   [[ -z "${FLOOR}" ]] || return 0
   FLOOR="${MIN_VERSION}"
+  tag="$(curl -fsSL --max-time 10 -H 'Accept: application/vnd.github+json' "${API_BASE}/releases/latest" 2>/dev/null \
+    | sed -n 's/^  "tag_name": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+  [[ "${tag}" =~ ${TAG_RE} ]] || return 0
   dir="$(mktemp -d)" || return 0
   chmod 0711 -- "${dir}"
-  if curl -fsSL --max-time 10 --max-filesize 64 -o "${dir}/min-version" "${MIN_VERSION_URL}" 2>/dev/null \
-    && curl -fsSL --max-time 10 --max-filesize 4096 -o "${dir}/min-version.minisig" "${MIN_VERSION_URL}.minisig" 2>/dev/null; then
+  if curl -fsSL --max-time 10 --max-filesize 64 -o "${dir}/min-version" "${RELEASE_BASE}/${tag}/min-version" 2>/dev/null \
+    && curl -fsSL --max-time 10 --max-filesize 4096 -o "${dir}/min-version.minisig" "${RELEASE_BASE}/${tag}/min-version.minisig" 2>/dev/null; then
     chmod 0644 -- "${dir}/min-version" "${dir}/min-version.minisig"
     raw="$(head -c 64 -- "${dir}/min-version" | tr -d '[:space:]')"
     raw="${raw#v}"
     if [[ ! "${raw}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
       log_warn "the newest release's min-version is not one X.Y.Z version; ignoring it"
       raw=""
-    elif ! verify_signature "${dir}/min-version" "min-version" "${raw}"; then
-      log_warn "the newest release's min-version is not signed by a release key accepted for that version; ignoring it"
+    elif ! verify_signature "${dir}/min-version" "min-version ${tag}" "${raw}"; then
+      log_warn "the newest release's min-version is not signed by the release key for ${tag}; ignoring it"
       raw=""
     fi
   fi

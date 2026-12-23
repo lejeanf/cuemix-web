@@ -20,7 +20,6 @@ UDEV_TEMPLATE="${SCRIPT_DIR}/99-motu-mk5.rules.template"
 UNIT_TEMPLATE="${SCRIPT_DIR}/cuemix-web.service"
 UPDATER_SRC="${SCRIPT_DIR}/cuemix-update.sh"
 PUBKEY_FILE="${SCRIPT_DIR}/minisign.pub"
-PUBKEY_NEXT_FILE="${SCRIPT_DIR}/minisign-next.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
 
 CONF_DIR="/etc/cuemix-web"
@@ -265,10 +264,8 @@ install_minisign() {
 
 download_release() {
   log_step "Download and verify release ${TAG} (${TARGET})"
-  local asset base installed current next
-  installed="$(installed_release "${INSTALL_DIR}/cuemix-web" "${UNIT_PATH}")"
-  current="$(key_in_file "${PUBKEY_FILE}")"
-  next="$(key_in_file "${PUBKEY_NEXT_FILE}")"
+  local asset base key
+  key="$(key_in_file "${PUBKEY_FILE}")"
   if use_deb; then
     asset="cuemix-web-${TAG}-${TARGET}.deb"
     log_info "package manager detected: using the .deb asset"
@@ -282,11 +279,11 @@ download_release() {
   run curl -fsSL -o "${WORKDIR}/${asset}.sha256" "${base}/${asset}.sha256"
   run curl -fsSL -o "${WORKDIR}/${asset}.minisig" "${base}/${asset}.minisig"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    run verify_release "${asset}" "${asset}" "${TAG#v}" "${installed}" "${current}" "${next}"
+    run verify_release "${asset}" "${asset}" "${key}"
     run sha256sum -c "${asset}.sha256"
   else
-    verify_release "${WORKDIR}/${asset}" "${asset}" "${TAG#v}" "${installed}" "${current}" "${next}" \
-      || die "signature check failed for ${asset}: not signed under this name by a cuemix-web release key accepted for ${TAG} (installed: ${installed})"
+    verify_release "${WORKDIR}/${asset}" "${asset}" "${key}" \
+      || die "signature check failed for ${asset}: not signed under this name by the cuemix-web release key in deploy/minisign.pub"
     (cd -- "${WORKDIR}" && sha256sum -c "${asset}.sha256")
   fi
   ASSET_NAME="${asset}"
