@@ -283,6 +283,7 @@ export function applyEvent(s: ClientState, ev: ServerEvent): ClientState {
         modified: ev.modified,
         connection: ev.connection,
         device: ev.device ?? null,
+        writable: ev.writable,
       };
       break;
     case 'presets':

@@ -155,13 +155,20 @@ MotuState
   Les réponses (`Presets` sur `ListPresets`) et les `Error` ne vont qu'à l'émetteur.
 * Seuls les `Param` **mappés matériellement** (`motu::props::is_mapped`) entrent dans la file
   matériel ; si elle est pleine, le param est **abandonné** (log `warn`).
+* **MOTU identifiée** : un `Param` non mappé est refusé (`Error` à l'émetteur, rien n'est
+  diffusé), qu'il vienne du WebSocket, d'OSC ou de `/api/v1`. En mode démo, tout est simulé. La
+  liste des noms de `Param` écrivables (`props::writable_names`) part dans `SessionInfo.writable` :
+  le web UI n'en tient pas de copie.
 * Rappel de préset : refusé si la topologie diffère ; fichier **normalisé** (forme vérifiée,
   valeurs bornées via `apply`) ; **trims (main/casque) et +48V jamais rappelés** (D13) ; MOTU identifiée (état relu à la connexion) → seul le **diff** est envoyé
   (le mix complet ferait ~900 écritures, ~22 s au rythme du pacer) ; sinon (démo, pas encore
-  synchronisé) tous les params mappés du préset, puis `Snapshot`. `● Modifié` ignore trims et +48V.
+  synchronisé) tous les params mappés du préset, puis `Snapshot`. `● Modifié` ignore trims et +48V. MOTU identifiée :
+  le rappel et `● Modifié` gardent la valeur courante de tout `Param` non écrivable.
 * `Identified(DeviceInfo)` (juste avant `Synced`) : modèle, firmware, dimensions comptées dans
   le dump, paires stéréo et noms d'affichage. Topologie différente → l'état est reconstruit aux
-  dimensions de l'appareil. `DeviceInfo` va dans `SessionInfo.device` (pas dans les présets) ;
+  dimensions de l'appareil. Les `Param` non écrivables reprennent leur valeur par défaut (une
+  valeur simulée en démo ne passe pas pour celle de la carte), puis `Synced` pose ce que la carte
+  rapporte. `DeviceInfo` va dans `SessionInfo.device` (pas dans les présets) ;
   remis à `null` en mode démo.
 * `Synced(Vec<Param>)` : appliqué **par-dessus** l'état courant ; les champs non rapportés par
   la MOTU (non mappés) sont conservés.
@@ -264,10 +271,10 @@ Client → serveur (`Command`, tag `cmd`) :
 Serveur → client (`ServerEvent`, tag `event`) — à la connexion : `snapshot`, `labels`, `presets`, `power`, `speaker_plug`, `osc_settings` (puis `patch` s'il est connu).
 
 ```json
-{"event":"snapshot","state":{…},"session":{"active_preset":null,"modified":false,"connection":"demo"}}
+{"event":"snapshot","state":{…},"session":{"active_preset":null,"modified":false,"connection":"demo","writable":["input_eq_bw",…]}}
 {"event":"changed","params":[{"param":"dim","on":true}]}
 {"event":"status","connection":"online"}
-{"event":"session","active_preset":"live","modified":true,"connection":"online","device":{"model":"UL5E","firmware":"2.0.8+2568","topology":{…},"input_names":["Mic 1",…],"mix_names":["Main 1-2",…],"stereo_inputs":[…],"stereo_buses":[…]}}
+{"event":"session","active_preset":"live","modified":true,"connection":"online","device":{"model":"UL5E","firmware":"2.0.8+2568","topology":{…},"input_names":["Mic 1",…],"mix_names":["Main 1-2",…],"stereo_inputs":[…],"stereo_buses":[…]},"writable":["input_eq_bw",…]}
 {"event":"presets","names":["default","live","studio"],"hidden":["studio"]}
 {"event":"labels","channels":{"2":{"name":"Vox","color":"#06B6D4"}}}
 {"event":"meters","levels":[0.0,0.12,…]}

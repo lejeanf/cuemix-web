@@ -600,7 +600,10 @@
         "active_preset": "Live",
         "connection": "online",
         "device": null,
-        "modified": false
+        "modified": false,
+        "writable": [
+          "main_vol"
+        ]
       },
       "state": {
         "clock": {
@@ -1150,7 +1153,10 @@
         }
       },
       "event": "session",
-      "modified": true
+      "modified": true,
+      "writable": [
+        "main_vol"
+      ]
     },
     {
       "event": "presets",

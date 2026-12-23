@@ -29,7 +29,7 @@ Source of truth: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8 (Q3) and [`d
 - **Metered:** every mixer input (after the input DSP), each preamp (before the DSP), every analog output and the phones (before the trim), S/PDIF and optical inputs. One byte per point, −0.5 dB per step, about 30 updates per second.
 - **Output EQ, read and written:** 3 bands (type, on/off, frequency, gain, Q) on each of the card's EQ slots: Main, Line 3–10, Phones and the Reverb (the card has a twelfth, unused slot that is hidden and never written).
 - **Input EQ, read and written:** analog inputs 1–8 (Mic 1–2, Line 3–8), 4 bands (type, on/off, frequency, gain, Q). On a stereo input pair CueMix uses the left channel's EQ; edit that one.
-- **Read from the device, not written yet:** compressor (inputs 1–8), gate (mic 1–2), reverb (decay, damping, pre-delay, width, preset), sample rate and clock source. The UI shows the card's settings and says when a change is not sent yet. Reverb sends are the Reverb mix faders and the reverb return is the "Reverb" mixer input pair in every mix.
+- **Read from the device, not written yet:** compressor (inputs 1–8), gate (mic 1–2), reverb (decay, damping, pre-delay, width, preset), sample rate and clock source. The UI shows the card's settings and says when a change is not sent yet. With a MOTU connected, the server refuses changes to them (and to Dim, A/B and routing) from the web UI, OSC and the API, and loading a preset keeps the card's values. Demo mode simulates everything. Reverb sends are the Reverb mix faders and the reverb return is the "Reverb" mixer input pair in every mix.
 - **Detected on connect:** model, firmware, channel counts, stereo pairs and the CueMix 5 channel/mix names (the UI sizes itself to the device).
 - **Known but not implemented:** routing (prop 5010: one source per output; the mixes cover normal use), A/B speakers (5015–5017), talkback settings (5026–5031), loopback source (5014). DIM has no hardware property. There is no global EQ bypass on the hardware: on/off is per band.
 
@@ -239,7 +239,7 @@ On connection the server sends `snapshot`, `labels`, `presets`, `power`, `speake
 ```json
 {"event":"changed","params":[{"param":"dim","on":true}]}
 {"event":"status","connection":"online"}
-{"event":"session","active_preset":"live","modified":true,"connection":"online"}
+{"event":"session","active_preset":"live","modified":true,"connection":"online","writable":["input_eq_bw","main_vol"]}
 {"event":"presets","names":["default","live"],"hidden":["default"]}
 {"event":"power","main":{"on":false,"fading":null,"plug":null,"return_db":-18},"phones":{"on":true,"fading":null,"plug":null,"return_db":null}}
 {"event":"labels","channels":{"2":{"name":"Vox","color":"#06B6D4"}}}
@@ -247,7 +247,7 @@ On connection the server sends `snapshot`, `labels`, `presets`, `power`, `speake
 {"event":"error","message":"..."}
 ```
 
-`meters` is limited to 60 per second per client. Incoming messages are capped at 256 KiB. `import_preset` stores the JSON it carries (the preset file format, any readable version) as `<name>.json`, then recalls it like `load_preset`. The server does not send a `changed` back to the client that caused it. `hidden` lists the presets left out of the Simple view (`set_preset_in_simple`, kept in `<presets_dir>/.simple-view.json`). `return_db` is the whole-dB level an On fades back to while a channel is off or fading out (`null` while on); `set_return_level` changes it while the channel is off and is ignored while it is on.
+`writable` (also in the `snapshot` session) names the params the server can write to the card. `meters` is limited to 60 per second per client. Incoming messages are capped at 256 KiB. `import_preset` stores the JSON it carries (the preset file format, any readable version) as `<name>.json`, then recalls it like `load_preset`. The server does not send a `changed` back to the client that caused it. `hidden` lists the presets left out of the Simple view (`set_preset_in_simple`, kept in `<presets_dir>/.simple-view.json`). `return_db` is the whole-dB level an On fades back to while a channel is off or fading out (`null` while on); `set_return_level` changes it while the channel is off and is ignored while it is on.
 
 The server reads the speaker plug's relay every 10 seconds, and at once on `refresh_speaker_plug` or `GET /api/v1/summary?fresh=true` (Shelly and Tasmota; a custom plug cannot be read). A relay switched off at the wall shows Monitor as off without moving the volume, and On powers it again. A plug that does not answer shows as unknown.
 

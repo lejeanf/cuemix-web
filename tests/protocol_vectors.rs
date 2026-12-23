@@ -332,6 +332,7 @@ fn session() -> SessionInfo {
             topology: TOPOLOGY,
             ..DeviceInfo::default()
         }),
+        writable: vec!["main_vol".into()],
     }
 }
 

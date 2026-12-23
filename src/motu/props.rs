@@ -435,6 +435,26 @@ pub fn is_mapped(param: &Param) -> bool {
     ) || encode(param).is_ok_and(|f| !f.is_empty())
 }
 
+pub fn writable_names() -> Vec<String> {
+    let mut names: Vec<String> = state::MotuState::default()
+        .all_params()
+        .iter()
+        .filter(|p| is_mapped(p))
+        .filter_map(|p| {
+            Some(
+                serde_json::to_value(p)
+                    .ok()?
+                    .get("param")?
+                    .as_str()?
+                    .to_owned(),
+            )
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 // ---------------------------------------------------------------------------
 // DSP / reverb / clock: decoded from the device, encoders NOT ACTIVE yet.
 // ---------------------------------------------------------------------------
