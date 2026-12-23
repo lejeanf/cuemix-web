@@ -751,6 +751,8 @@ floors_and_downgrades() {
   expect "${install}: and says so" "$(grep -c 'is newer than the latest release' <<<"${OUT}")" 1
   over "${install}" 1.0.1 v1.0.0
   expect "${install}: 1.0.0 never replaces 1.0.1" "${RC}/$(installed)" 0/1.0.1
+  over "${install}" 1.0.0-rc.10 v1.0.0-rc.2
+  expect "${install}: 1.0.0-rc.2 never replaces 1.0.0-rc.10" "${RC}/$(installed)" 0/1.0.0-rc.10
   forget_host
   latest v0.10.1
   rm -f -- /usr/local/bin/cuemix-web /etc/systemd/system/cuemix-web.service /run/umasks
