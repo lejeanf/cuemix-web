@@ -1,33 +1,3 @@
-//! Axum HTTP + JSON WebSocket server.
-//!
-//! Contract (see `docs/ARCHITECTURE.md` §3.5):
-//! - `GET /ws` upgrades to a WebSocket carrying JSON text frames:
-//!   client → server: [`Command`]; server → client: [`ServerEvent`].
-//!   `Snapshot`, `Labels`, `Presets` are always sent first after the upgrade.
-//! - `GET /api/health` returns `{"status":"ok","version":…,"api":1}`.
-//! - `GET /api/v1/summary` and `POST /api/v1/command`: the short HTTP API (`super::api`).
-//!   Same `Origin` rule as `/ws`.
-//! - every other path serves the embedded `frontend/dist/` bundle, falling
-//!   back to `index.html` for client-side routes. Only embedded names are
-//!   ever served, so path traversal is impossible.
-//! - the client IP used in logs is the peer address, or the rightmost
-//!   `X-Forwarded-For` entry (appended by the trusted proxy) when
-//!   `web.trust_forwarded_headers = true`.
-//! - every request must name a known host (DNS-rebinding guard, [`host_allowed`]): an IP
-//!   literal, `localhost`, a `.local` name, the mDNS name, or an entry of `web.allowed_hosts` /
-//!   `web.allowed_origins`. Anything else gets 421 before any route runs.
-//! - `/ws`, `/api/v1/*` and `/api/update*` reject cross-site browser requests (403): an
-//!   `Origin` header must match the request host or an entry of `web.allowed_origins`.
-//! - every response carries a Content-Security-Policy (no framing, scripts from this server
-//!   only), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
-//!   `Referrer-Policy: no-referrer` and `Cross-Origin-Opener-Policy: same-origin`
-//!   ([`security_headers`]).
-//! - every WebSocket write has a [`SEND_TIMEOUT`]; a client that stops
-//!   reading is disconnected so it can never pin memory or stall others.
-//! - a client gets [`HEADER_READ_TIMEOUT`] to send its request headers (slow-header attacks), at
-//!   most [`MAX_CONNECTIONS`] HTTP connections are served at once, and WebSockets are capped at
-//!   [`MAX_WS_TOTAL`], [`MAX_WS_PER_IP`] per client address (503 beyond).
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
@@ -44,48 +14,34 @@ use rust_embed::RustEmbed;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
+use super::limits::{deadline_body, WriteDeadline};
 use crate::config::Config;
 use crate::engine::{EngineHandle, Origin, Shutdown};
 use crate::state::{Command, ServerEvent};
 
-/// The compiled frontend (`frontend/dist/` must exist at build time).
 #[derive(RustEmbed)]
 #[folder = "frontend/dist/"]
 struct Assets;
 
-/// Maximum inbound WebSocket message size.
 const MAX_MESSAGE_BYTES: usize = 256 * 1024;
-/// Keep-alive ping period.
 const PING_EVERY: Duration = Duration::from_secs(20);
-/// Maximum time a single WebSocket write may take before the client is dropped.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
-/// Minimum spacing between two forwarded `Meters` events (60 Hz).
 const METER_MIN_INTERVAL: Duration = Duration::from_micros(16_667);
-/// Time a client has to send a request's headers (also how long an idle keep-alive connection
-/// stays open).
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// HTTP connections served at once (WebSockets are counted separately once upgraded).
+const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 pub const MAX_CONNECTIONS: usize = 256;
-/// Open WebSockets, in total and per client address.
 pub const MAX_WS_TOTAL: usize = 64;
 pub const MAX_WS_PER_IP: usize = 16;
 
-/// Web server settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WebConfig {
-    /// Trust `X-Forwarded-For` / `X-Forwarded-Host` (behind HAProxy / pfSense).
     pub trust_forwarded_headers: bool,
-    /// Extra origins (`scheme://host[:port]`) allowed to open `/ws`.
     pub allowed_origins: Vec<String>,
-    /// Extra host names the UI is reached by (`[web] allowed_hosts`), on top of IP literals,
-    /// `localhost`, `.local` names and [`Self::mdns_hostname`].
     pub allowed_hosts: Vec<String>,
-    /// `[network] mdns_hostname` (accepted bare and as `<name>.local`).
     pub mdns_hostname: String,
-    /// The admin token when `[web] admin_token = "auto"` (see [`super::admin`]); `None` = off.
     pub admin_token: Option<super::admin::AdminToken>,
     pub update: crate::config::Update,
-    /// `{"show_prerelease":bool}` saved from the UI (`[storage] update_prefs_file`).
     pub update_prefs_file: std::path::PathBuf,
 }
 
@@ -96,7 +52,6 @@ impl WebConfig {
             allowed_origins: cfg.web.allowed_origins.clone(),
             allowed_hosts: cfg.web.allowed_hosts.clone(),
             mdns_hostname: cfg.network.mdns_hostname.clone(),
-            // Loaded by `main` (it may have to create the file).
             admin_token: None,
             update: cfg.update.clone(),
             update_prefs_file: cfg.storage.update_prefs_file.clone(),
@@ -108,28 +63,22 @@ impl WebConfig {
 pub(super) struct AppState {
     pub(super) engine: EngineHandle,
     pub(super) cfg: WebConfig,
-    /// Spacing of accepted install requests.
     pub(super) gate: std::sync::Arc<super::update::Cooldown>,
-    /// Spacing of accepted release-check requests.
     pub(super) check_gate: std::sync::Arc<super::update::Cooldown>,
-    /// Open WebSockets per client address.
     ws_slots: std::sync::Arc<WsSlots>,
 }
 
-/// Counts open WebSockets, in total and per client address.
 #[derive(Debug, Default)]
 struct WsSlots {
     open: std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>,
 }
 
-/// One open WebSocket; frees its slot when dropped.
 struct WsSlot {
     slots: std::sync::Arc<WsSlots>,
     ip: IpAddr,
 }
 
 impl WsSlots {
-    /// A slot for `ip`, or `None` when the total or the per-address limit is reached.
     fn take(self: &std::sync::Arc<Self>, ip: IpAddr) -> Option<WsSlot> {
         let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
         let total: usize = open.values().sum();
@@ -157,7 +106,6 @@ impl Drop for WsSlot {
     }
 }
 
-/// Build the router (HTTP + WebSocket).
 pub fn router(engine: EngineHandle, cfg: WebConfig) -> Router {
     let state = AppState {
         engine,
@@ -207,7 +155,6 @@ pub fn router(engine: EngineHandle, cfg: WebConfig) -> Router {
         .with_state(state)
 }
 
-/// Serve until `shutdown` fires.
 pub async fn serve(
     listener: tokio::net::TcpListener,
     engine: EngineHandle,
@@ -219,7 +166,6 @@ pub async fn serve(
         "web UI answers for these host names (others get 421; add yours to [web] allowed_hosts)"
     );
     let app = router(engine, cfg);
-    // Each connection task holds a receiver; closing the sender asks them to finish.
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     loop {
@@ -227,7 +173,6 @@ pub async fn serve(
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
                 Err(e) => {
-                    // Out of file descriptors and the like: back off instead of spinning.
                     tracing::warn!(error = %e, "cannot accept a connection");
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
@@ -249,13 +194,10 @@ pub async fn serve(
     drop(listener);
     drop(stop_rx);
     stop_tx.send_replace(());
-    // Let open requests finish (upgraded WebSockets are not waited for).
     let _ = tokio::time::timeout(Duration::from_secs(5), stop_tx.closed()).await;
     Ok(())
 }
 
-/// One HTTP/1 connection: headers must arrive within [`HEADER_READ_TIMEOUT`], the peer address
-/// is passed to handlers as `ConnectInfo`, and a change on `stop` starts a graceful close.
 async fn serve_connection(
     stream: tokio::net::TcpStream,
     peer: SocketAddr,
@@ -267,14 +209,17 @@ async fn serve_connection(
     use tower::ServiceExt;
 
     let service = app.map_request(move |req: axum::http::Request<hyper::body::Incoming>| {
-        let mut req = req.map(axum::body::Body::new);
+        let mut req = req.map(|body| deadline_body(axum::body::Body::new(body), BODY_TIMEOUT));
         req.extensions_mut().insert(ConnectInfo(peer));
         req
     });
     let conn = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT)
-        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
+        .serve_connection(
+            TokioIo::new(WriteDeadline::new(stream, RESPONSE_TIMEOUT)),
+            TowerToHyperService::new(service),
+        )
         .with_upgrades();
     let mut conn = std::pin::pin!(conn);
     let mut stopping = false;
@@ -303,11 +248,6 @@ async fn health() -> Json<serde_json::Value> {
     }))
 }
 
-// ------------------------------------------------------------ host guard ---
-
-/// The host part of a `Host` / `X-Forwarded-Host` value (`name`, `name:port`, `[v6]:port`),
-/// lowercase, without a trailing dot. IPv6 literals keep their brackets. `None` when the value
-/// is not a plain authority.
 pub(super) fn host_part(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty()
@@ -338,10 +278,6 @@ pub(super) fn host_part(raw: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// Whether a request for `host` (from [`host_part`]) may be served. A DNS-rebinding page always
-/// names its own public domain, so only names an outside attacker cannot own are accepted: IP
-/// literals, `localhost`, `.local` names (mDNS, never served by public DNS), the configured mDNS
-/// name, and the names listed in `allowed_hosts` / `allowed_origins`.
 pub(super) fn host_allowed(host: &str, cfg: &WebConfig) -> bool {
     if host.starts_with('[') || host.parse::<Ipv4Addr>().is_ok() || host == "localhost" {
         return true;
@@ -356,7 +292,6 @@ pub(super) fn host_allowed(host: &str, cfg: &WebConfig) -> bool {
     extra_hosts(cfg).any(|h| h == host)
 }
 
-/// Host names listed in `allowed_hosts` and `allowed_origins`.
 fn extra_hosts(cfg: &WebConfig) -> impl Iterator<Item = String> + '_ {
     cfg.allowed_hosts.iter().filter_map(|h| host_part(h)).chain(
         cfg.allowed_origins
@@ -366,15 +301,10 @@ fn extra_hosts(cfg: &WebConfig) -> impl Iterator<Item = String> + '_ {
     )
 }
 
-/// The rightmost entry of a comma-separated forwarded header (the one our proxy appended),
-/// trimmed.
 pub(super) fn last_value(v: &str) -> &str {
     v.rsplit(',').next().unwrap_or(v).trim()
 }
 
-/// The authority the client asked for: the rightmost `X-Forwarded-Host` behind a trusted
-/// proxy, else `Host`, else the request URI's authority (HTTP/2). A header that is not text
-/// comes back as `"\0"`, which [`host_part`] refuses.
 fn requested_host<'a>(headers: &'a HeaderMap, uri: &'a Uri, cfg: &WebConfig) -> Option<&'a str> {
     let forwarded = cfg
         .trust_forwarded_headers
@@ -386,7 +316,6 @@ fn requested_host<'a>(headers: &'a HeaderMap, uri: &'a Uri, cfg: &WebConfig) -> 
     }
 }
 
-/// The accepted host names, for the startup log.
 fn accepted_hosts(cfg: &WebConfig) -> String {
     let mut names = vec![
         "IP addresses".to_owned(),
@@ -402,9 +331,6 @@ fn accepted_hosts(cfg: &WebConfig) -> String {
     names.join(", ")
 }
 
-/// Security headers of every response. `host` is the authority the client used (already
-/// checked by [`host_guard`]), so this server's own WebSocket is the only `connect-src` besides
-/// `'self'` (older Safari does not count `ws:` as `'self'`).
 pub(super) fn security_headers(headers: &mut HeaderMap, host: Option<&str>) {
     let ws = host
         .filter(|h| {
@@ -438,12 +364,10 @@ pub(super) fn security_headers(headers: &mut HeaderMap, host: Option<&str>) {
     );
 }
 
-/// Runs before every route: refuses unknown host names (421), then adds [`security_headers`].
 async fn host_guard(State(app): State<AppState>, req: Request, next: Next) -> Response {
     let raw = requested_host(req.headers(), req.uri(), &app.cfg).map(str::to_owned);
     if let Some(raw) = &raw {
         if !host_part(raw).is_some_and(|h| host_allowed(&h, &app.cfg)) {
-            // Untrusted text: cut and escaped before it reaches the log.
             let shown: String = raw
                 .chars()
                 .take(64)
@@ -464,8 +388,6 @@ async fn host_guard(State(app): State<AppState>, req: Request, next: Next) -> Re
     resp
 }
 
-// ---------------------------------------------------------------- static ---
-
 async fn static_handler(uri: Uri) -> Response {
     let raw = uri.path().trim_start_matches('/');
     let suspicious = raw.contains("..") || raw.contains('\\') || raw.contains('\0');
@@ -478,7 +400,6 @@ async fn static_handler(uri: Uri) -> Response {
     if let Some(resp) = embedded(path) {
         return resp;
     }
-    // Missing build artefacts are a real 404; anything else is an SPA route.
     if path.starts_with("assets/") {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -503,8 +424,6 @@ fn embedded(path: &str) -> Option<Response> {
     Some(resp)
 }
 
-// ------------------------------------------------------------- websocket ---
-
 fn client_ip(peer: SocketAddr, headers: &HeaderMap, trust: bool) -> IpAddr {
     if trust {
         if let Some(ip) = headers
@@ -518,7 +437,6 @@ fn client_ip(peer: SocketAddr, headers: &HeaderMap, trust: bool) -> IpAddr {
     peer.ip()
 }
 
-/// Canonical `(scheme, host, port)` of a strict `scheme://host[:port]` origin.
 fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
     let (scheme, rest) = raw.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
@@ -553,7 +471,6 @@ fn parse_origin(raw: &str) -> Option<(String, String, u16)> {
     Some((scheme, host, port))
 }
 
-/// Whether a WebSocket upgrade with these headers may proceed.
 pub(super) fn origin_allowed(headers: &HeaderMap, cfg: &WebConfig) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return true; // non-browser client
@@ -570,7 +487,6 @@ pub(super) fn origin_allowed(headers: &HeaderMap, cfg: &WebConfig) -> bool {
         headers.get(header::HOST)
     }
     .and_then(|v| v.to_str().ok())
-    // Only the rightmost forwarded host (appended by our proxy) counts.
     .map(|h| last_value(h).to_ascii_lowercase());
     if let Some(h) = request_host {
         let default_port = matches!((scheme.as_str(), *port), ("http", 80) | ("https", 443));
@@ -599,7 +515,6 @@ async fn ws_handler(
         return StatusCode::FORBIDDEN.into_response();
     }
     let ip = client_ip(peer, &headers, app.cfg.trust_forwarded_headers);
-    // Decided once, at the upgrade (the cookie comes with it).
     let admin = super::admin::is_admin(&headers, &app.cfg);
     let Some(slot) = app.ws_slots.take(ip) else {
         tracing::info!(%ip, "refused websocket: too many open connections");
@@ -616,9 +531,6 @@ async fn ws_handler(
         })
 }
 
-/// One text frame to a checked [`Command`]: size, no control characters (NUL, escape, ... only
-/// JSON whitespace is allowed), the typed parse, then [`Command::validate`]. The error is the
-/// text of the `error` event.
 fn parse_ws_command(text: &str) -> Result<Command, String> {
     if text.len() > MAX_MESSAGE_BYTES {
         return Err(format!("message is larger than {MAX_MESSAGE_BYTES} bytes"));
@@ -632,11 +544,9 @@ fn parse_ws_command(text: &str) -> Result<Command, String> {
     Ok(command)
 }
 
-/// A WebSocket write failed or timed out; the session must end.
 #[derive(Debug, PartialEq, Eq)]
 struct SendFailed;
 
-/// Send one message, giving up after `limit` (client not reading).
 async fn send_msg<S>(sink: &mut S, msg: Message, limit: Duration) -> Result<(), SendFailed>
 where
     S: Sink<Message> + Unpin,
@@ -651,7 +561,6 @@ where
     }
 }
 
-/// Send one event as a JSON text frame.
 async fn send_event(socket: &mut WebSocket, event: &ServerEvent) -> Result<(), SendFailed> {
     match serde_json::to_string(event) {
         Ok(text) => send_msg(socket, Message::Text(text.into()), SEND_TIMEOUT).await,
@@ -670,10 +579,7 @@ async fn send_initial(socket: &mut WebSocket, engine: &EngineHandle) -> Result<(
     Ok(())
 }
 
-/// One WebSocket client. `admin`: the device is paired (or the admin token is off), so it may
-/// send the commands of [`super::admin::needs_admin`].
 async fn session(mut socket: WebSocket, engine: EngineHandle, me: Origin, admin: bool) {
-    // Subscribe before the snapshot so nothing is missed in between.
     let mut rx = engine.subscribe();
     if send_initial(&mut socket, &engine).await.is_err() {
         return;
@@ -707,7 +613,6 @@ async fn session(mut socket: WebSocket, engine: EngineHandle, me: Origin, admin:
                         }
                     },
                     Message::Close(_) => break,
-                    // Binary ignored; Ping is auto-answered by axum; Pong ignored.
                     Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => {}
                 }
             }
@@ -816,7 +721,6 @@ mod tests {
         assert!(!ok(&[("host", "x"), ("origin", "http://x/path")]));
         assert!(!ok(&[("host", "x"), ("origin", "ftp://x")]));
         assert!(!ok(&[("host", "x"), ("origin", "http://")]));
-        // X-Forwarded-Host is ignored unless trusted.
         let fwd = [
             ("host", "internal"),
             ("x-forwarded-host", "pub.example"),
@@ -830,7 +734,6 @@ mod tests {
         assert!(origin_allowed(&hm(&fwd), &trusted));
     }
 
-    /// A sink that never accepts anything, like a client that never reads.
     struct Stalled;
     impl Sink<Message> for Stalled {
         type Error = ();
@@ -941,7 +844,6 @@ mod tests {
             "{csp}"
         );
         assert!(csp.contains("frame-ancestors 'none'"));
-        // A strange value never reaches the policy.
         let csp = csp_of(Some("x; script-src *"));
         assert!(csp.contains("connect-src 'self';"), "{csp}");
         assert!(!csp.contains("script-src *"), "{csp}");
@@ -975,5 +877,103 @@ mod tests {
             "a".repeat(MAX_MESSAGE_BYTES)
         );
         assert!(parse_ws_command(&big).is_err());
+    }
+
+    #[test]
+    fn host_parsing_table() {
+        let long = "a".repeat(300);
+        let too_long = "a".repeat(301);
+        for (raw, want) in [
+            ("example.org", Some("example.org")),
+            (" Example.ORG. ", Some("example.org")),
+            ("example.org:8080", Some("example.org")),
+            ("example.org:65535", Some("example.org")),
+            ("example.org:65536", None),
+            ("example.org:", None),
+            ("example.org:+80", None),
+            ("example.org:80:80", None),
+            ("192.0.2.1:80", Some("192.0.2.1")),
+            ("[2001:DB8::1]", Some("[2001:db8::1]")),
+            ("[2001:db8::1]:8080", Some("[2001:db8::1]")),
+            ("[2001:db8::1]8080", None),
+            ("[2001:db8::1]:", None),
+            ("[2001:db8::1", None),
+            ("[example.org]", None),
+            ("", None),
+            ("   ", None),
+            (".", None),
+            (":80", None),
+            ("a b", None),
+            ("a\tb", None),
+            ("a\u{1b}b", None),
+            ("a/b", None),
+            ("a?b", None),
+            ("a#b", None),
+            ("a@b", None),
+            ("a\\b", None),
+            ("a,b", None),
+            ("a\"b", None),
+            ("a<b", None),
+            ("a>b", None),
+            (long.as_str(), Some(long.as_str())),
+            (too_long.as_str(), None),
+        ] {
+            assert_eq!(host_part(raw).as_deref(), want, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn every_web_setting_reaches_the_server() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [web]
+            trust_forwarded_headers = true
+            allowed_origins = ["https://a.example"]
+            allowed_hosts = ["b.example"]
+            admin_token = "auto"
+            [network]
+            mdns_hostname = "c-mixer"
+            [storage]
+            update_prefs_file = "prefs.json"
+            [update]
+            channel = "prerelease"
+            status_file = "status.json"
+            "#,
+        )
+        .expect("config");
+        assert_eq!(cfg.web.admin_token, "auto");
+        let web = WebConfig::from_config(&cfg);
+        assert!(web.trust_forwarded_headers);
+        assert_eq!(web.allowed_origins, ["https://a.example"]);
+        assert_eq!(web.allowed_hosts, ["b.example"]);
+        assert_eq!(web.mdns_hostname, "c-mixer");
+        assert_eq!(
+            web.update_prefs_file,
+            std::path::PathBuf::from("prefs.json")
+        );
+        assert_eq!(web.update.channel, "prerelease");
+        assert_eq!(
+            web.update.status_file,
+            std::path::PathBuf::from("status.json")
+        );
+    }
+
+    #[test]
+    fn websocket_slots_are_counted_and_released() {
+        let slots = std::sync::Arc::new(WsSlots::default());
+        let ip = |n: u8| IpAddr::V4(Ipv4Addr::new(192, 0, 2, n));
+        let mut held = Vec::new();
+        for n in 0..4 {
+            for _ in 0..16 {
+                held.push(slots.take(ip(n)).expect("free slot"));
+            }
+            assert!(slots.take(ip(n)).is_none(), "per address");
+        }
+        assert!(slots.take(ip(9)).is_none(), "64 in total");
+        held.pop();
+        let again = slots.take(ip(9)).expect("released");
+        drop(again);
+        held.clear();
+        assert!(slots.open.lock().expect("lock").is_empty());
     }
 }

@@ -126,8 +126,8 @@ export interface SessionInfo {
   active_preset: string | null;
   modified: boolean;
   connection: ConnectionStatus;
-  /** What the connected MOTU reported about itself (null in demo mode). */
   device?: DeviceInfo | null;
+  writable?: ParamName[];
 }
 
 /** Identity and layout read from the MOTU's state dump on connect. */

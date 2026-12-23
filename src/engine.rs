@@ -47,6 +47,8 @@ use crate::state::{
     Command, DeviceInfo, Labels, MotuState, Param, Preset, ServerEvent, SessionInfo, Topology,
 };
 
+#[cfg(test)]
+mod card_tests;
 mod osc;
 mod sequence;
 
@@ -383,7 +385,6 @@ pub async fn start(cfg: EngineConfig) -> (EngineHandle, DeviceLink, JoinHandle<(
     start_with(cfg, Arc::new(plug::HttpPlug)).await
 }
 
-/// [`start`] with another way to reach the speaker plug (tests use a fake).
 pub async fn start_with(
     cfg: EngineConfig,
     transport: Arc<dyn PlugTransport>,
@@ -395,7 +396,6 @@ pub async fn start_with(
 
     let labels = match presets::load_labels(&cfg.labels_file).await {
         Ok(mut l) => {
-            // Keys outside the mixer's inputs can never be shown: dropped like invalid entries.
             l.channels.retain(|ch, _| *ch < cfg.topology.mixer_inputs);
             l
         }
@@ -425,7 +425,10 @@ pub async fn start_with(
 
     let mut engine = Engine {
         state: MotuState::new(cfg.topology),
-        session: SessionInfo::default(),
+        session: SessionInfo {
+            writable: props::writable_names(),
+            ..SessionInfo::default()
+        },
         active: None,
         labels,
         patch: Vec::new(),
@@ -454,7 +457,6 @@ pub async fn start_with(
         to_device: dev_cmd_tx,
         _device_keepalive: dev_ev_tx.clone(),
     };
-    // What a new client gets first is the baseline: only changes are broadcast after it.
     engine.remember_baseline_events();
     let task = tokio::spawn(engine.run(req_rx, dev_ev_rx, internal_rx));
     let handle = EngineHandle {
@@ -676,21 +678,21 @@ impl Engine {
         }
     }
 
-    /// Recompute `● Modifié`; broadcast `Session` only when it flips.
+    fn unwritable(&self, param: &Param) -> bool {
+        self.session.device.is_some() && !props::is_mapped(param)
+    }
+
     fn refresh_modified(&mut self, origin: Origin) {
         let modified = self
             .active
             .as_ref()
-            .is_some_and(|p| p.is_modified(&self.state));
+            .is_some_and(|p| p.is_modified(&self.state, |p| self.unwritable(p)));
         if modified != self.session.modified {
             self.session.modified = modified;
             self.emit_session(origin);
         }
     }
 
-    /// Recalls a preset: validates it, sends what differs to the device and
-    /// makes it active.
-    /// The preset list with the Simple view's hidden ones (only those still present).
     fn presets_event(&self) -> ServerEvent {
         ServerEvent::Presets {
             names: self.preset_names.clone(),
@@ -785,7 +787,6 @@ impl Engine {
             );
             return;
         }
-        // Untrusted file: validate shape and clamp every value.
         let mut next = match preset.state.clone().normalized() {
             Ok(s) => s,
             Err(e) => {
@@ -793,11 +794,8 @@ impl Engine {
                 return;
             }
         };
-        // Trims and +48V are never recalled (maintainer ruling).
         next.keep_excluded_from(&self.state);
-        // With an identified device the live state mirrors the
-        // hardware (read back on connect): send only what differs.
-        // Otherwise (demo, not yet synced) send every mapped param.
+        next.take_from(&self.state, |p| self.unwritable(p));
         let params = if self.session.device.is_some() {
             self.state.diff(&next)
         } else {
@@ -815,8 +813,6 @@ impl Engine {
         self.emit(origin, Target::All, self.snapshot());
     }
 
-    /// Imports a preset file sent by a client (same format as the files in
-    /// the presets directory): checks it, stores it under `name`, recalls it.
     async fn import(&mut self, origin: Origin, name: &str, text: &str) {
         if let Err(e) = self.room_for(name) {
             return self.reply_error(origin, e);
@@ -857,6 +853,12 @@ impl Engine {
             Command::RefreshSpeakerPlug => self.refresh_plug(None),
             Command::SetOscSettings { settings } => self.on_set_osc_settings(origin, settings),
             Command::Set(param) => {
+                if self.unwritable(&param) {
+                    return self.reply_error(
+                        origin,
+                        "this setting cannot be written to the MOTU yet".to_owned(),
+                    );
+                }
                 let result =
                     crate::state::check_writable(&param).and_then(|()| self.state.apply(&param));
                 if result.is_ok() {
@@ -935,6 +937,8 @@ impl Engine {
                     );
                     self.state = MotuState::new(info.topology);
                 }
+                self.state
+                    .take_from(&MotuState::new(info.topology), |p| !props::is_mapped(p));
                 if self.session.device.as_ref() != Some(&info) {
                     self.session.device = Some(info);
                     self.emit_session(origin);

@@ -63,6 +63,27 @@ async fn next_changed(rx: &mut broadcast::Receiver<Envelope>) -> (Origin, Vec<Pa
 const Q: Duration = Duration::from_millis(300);
 
 #[tokio::test]
+async fn osc_dim_is_refused_on_an_identified_card() {
+    let r = rig("dim", vec![]).await;
+    let mut rx = r.engine.subscribe();
+    let info = cuemix_web::state::DeviceInfo {
+        topology: Topology::default(),
+        ..Default::default()
+    };
+    r._link
+        .events
+        .send(engine::DeviceEvent::Identified(info))
+        .await
+        .unwrap();
+    r.engine.initial_events().await.unwrap();
+    let peer = sock().await;
+    send(&peer, r.bridge, msg("/controlroom/dim", OscType::Int(1))).await;
+    send(&peer, r.bridge, msg("/controlroom/mono", OscType::Int(1))).await;
+    let (_, params) = next_changed(&mut rx).await;
+    assert_eq!(params, vec![Param::Mono { on: true }]);
+}
+
+#[tokio::test]
 async fn a_osc_message_reaches_engine() {
     let r = rig("a", vec![]).await;
     let mut rx = r.engine.subscribe();

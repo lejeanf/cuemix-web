@@ -457,6 +457,16 @@ mod compat_tests {
     }
 
     #[test]
+    fn a_v1_reverb_that_no_longer_parses_is_dropped() {
+        let text = r#"{"schema_version":1,"name":"r","state":{
+            "reverb":{"preset":"hall","decay":"long"},
+            "control_room":{"mono":true}}}"#;
+        let p = parse_preset("r", text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.state.reverb, Reverb::default());
+        assert!(p.state.control_room.mono);
+    }
+
+    #[test]
     fn v1_migration_follows_the_preset_topology() {
         let text = r#"{"schema_version":1,"name":"t","state":{
             "topology":{"mixes":1,"mixer_inputs":2,"preamps":4,"mic_inputs":1,

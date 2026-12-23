@@ -80,6 +80,7 @@ const TYPED_EVENTS: ServerEvent[] = [
       topology: { mixes: 2, mixer_inputs: 4, preamps: 2, mic_inputs: 1, routing_inputs: 3, routing_outputs: 3 },
       input_names: [], stereo_names: [], mix_names: [], mix_order: [], stereo_inputs: [], stereo_buses: [],
     },
+    writable: ['main_vol'],
   },
   { event: 'presets', names: ['Live', 'Studio'], hidden: ['Studio'] },
   { event: 'labels', channels: { 0: label } },
@@ -125,7 +126,6 @@ describe('protocol vectors (server-generated)', () => {
   });
 
   it.each(events.filter((e) => !STORE_ONLY.has(e.event)).map((e) => [e.event, e] as const))('applyEvent handles %s', (_name, ev) => {
-    // After a snapshot, as on a live socket (`changed` needs a state to change).
     const s = initialClientState();
     if (ev.event !== 'snapshot') applyEvent(s, { event: 'snapshot', state: snapshotState(), session: { active_preset: null, modified: false, connection: 'online' } });
     const before = structuredClone(s);

@@ -7,7 +7,7 @@ import { DSP_LIMITS } from './protocol';
 import { applyEvent, applyParam, initialClientState, type ClientState } from './reducer';
 import { ParamSender } from './sender';
 import { clamp } from './validate';
-import { isHwMapped, isHwReadOnly, visibleTabs, type Tab } from './hwmap';
+import { isHwReadOnly, visibleTabs, type Tab } from './hwmap';
 import { S } from './strings';
 import { tabFromHash, toastTimeout } from './ui';
 import { LIVENESS_CHECK_MS, needsLivenessCheck, parseLaunchFlags, resolveSimple, shouldDropSilentSocket, shouldReconnectNow } from './launch';
@@ -60,7 +60,7 @@ class Store {
   socketOpen = $state(false);
   version: string | null = $state(null);
   tabList(probe: boolean): Tab[] {
-    return visibleTabs({ online: this.online, reverbWritable: isHwMapped('reverb_decay'), probe });
+    return visibleTabs({ online: this.online, reverbWritable: this.writable('reverb_decay'), probe });
   }
   tab: Tab = $state(initialTab());
   simple = $state(initialSimple());
@@ -105,8 +105,11 @@ class Store {
     return this.link === 'online';
   }
 
+  private writable(p: Param['param']): boolean {
+    return this.c.session.writable?.includes(p) ?? false;
+  }
   unmapped(p: Param['param']): boolean {
-    return this.online && !isHwMapped(p);
+    return this.online && !this.writable(p);
   }
   locked(p: Param['param']): boolean {
     return this.unmapped(p);

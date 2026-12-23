@@ -30,10 +30,19 @@ need attention. Preset files carry `schema_version`; see
   step where it happened. No updater refresh is needed.
 
 ### Fixed
+- With a MOTU connected, loading a preset keeps the card's compressor, gate, reverb, sample rate and
+  clock source instead of showing the preset's values, which were never sent.
+- With a MOTU connected, OSC, WebSocket and API changes to settings the server cannot write are
+  refused instead of being shown as applied. Presets need no change.
 - An install is no longer shown as finished when the page reconnects before the updater has
   reported its result.
 - Updates work when root runs with `umask 077`, the health check follows `[network] http_bind`, and
   a directory planted at an update request or result file no longer blocks updates.
+- Clients that stop sending a request or stop reading a response are disconnected, so they can no
+  longer use up every connection and lock other devices out.
+- A device posing as the interface on the network can no longer exhaust the server's memory.
+  Automatic discovery now only accepts link-local (`169.254.x.x`) addresses; `[motu] ip` still
+  accepts any address.
 
 ## [0.10.1] - 2026-12-23
 
