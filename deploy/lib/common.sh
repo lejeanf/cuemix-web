@@ -61,54 +61,21 @@ key_in_file() {
   { sed -n '2p' "$1" 2>/dev/null || true; } | tr -d '[:space:]'
 }
 
-unprivileged() {
-  if [[ "$(id -u)" -ne 0 ]]; then
-    "$@"
-  elif command -v setpriv >/dev/null 2>&1; then
-    env -i PATH=/usr/bin:/bin setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs -- "$@"
-  elif command -v runuser >/dev/null 2>&1; then
-    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin runuser -u nobody -- "$@"
-  else
-    return 126
-  fi
-}
-
-installed_release() {
-  local bin="$1" unit="$2" version=""
-  if [[ -e "${unit}" ]]; then
-    bin="$(sed -n '/^ExecStart=/ { s/^ExecStart=\([^ ]*\).*/\1/p; q; }' "${unit}")"
-  elif [[ ! -e "${bin}" && ! -L "${bin}" ]]; then
-    printf 'none'
-    return 0
-  fi
-  version="$(unprivileged timeout 10 "${bin}" --version 2>/dev/null </dev/null || true)"
-  version="${version#cuemix-web }"
-  if [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-    printf '%s' "${version}"
-  else
-    printf 'unreadable'
-  fi
-}
-
 accepted_keys() {
-  local version="$1" installed="$2" current="$3" next="$4"
-  local key_format='^RW[A-Za-z0-9+/]{54}$' major_0='^0\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-  if [[ "${next}" =~ ${key_format} ]]; then
-    printf '%s\n' "${next}"
-  fi
-  if [[ "${version}" =~ ${major_0} && ( "${installed}" == none || "${installed}" =~ ${major_0} ) && "${current}" =~ ${key_format} ]]; then
-    printf '%s\n' "${current}"
+  local key="$1" key_format='^RW[A-Za-z0-9+/]{54}$'
+  if [[ "${key}" =~ ${key_format} ]]; then
+    printf '%s\n' "${key}"
   fi
 }
 
 verify_release() {
-  local file="$1" name="$2" version="$3" installed="$4" current="$5" next="$6" key="" comment=""
+  local file="$1" name="$2" release_key="$3" key="" comment=""
   while IFS= read -r key; do
     [[ -n "${key}" ]] || continue
     comment="$(minisign -V -P "${key}" -m "${file}" -x "${file}.minisig" -Q 2>/dev/null </dev/null)" || continue
     if [[ "${comment}" == "cuemix-web ${name}" ]]; then
       return 0
     fi
-  done <<<"$(accepted_keys "${version}" "${installed}" "${current}" "${next}")"
+  done <<<"$(accepted_keys "${release_key}")"
   return 1
 }

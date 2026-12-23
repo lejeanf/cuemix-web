@@ -50,7 +50,7 @@ const MAX_TAG_BYTES: usize = 64;
 /// floor. Raise it (here, in `deploy/cuemix-update.sh` and in `deploy/min-version`) with every
 /// release that fixes one. The newest release can raise it further for installed systems
 /// (`min_version` in the status file), never lower it.
-pub(super) const MIN_PIN_VERSION: &str = "0.7.2";
+pub(super) const MIN_PIN_VERSION: &str = "1.0.0";
 /// Least time between two accepted install requests.
 pub(super) const INSTALL_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
 /// `features` entry of a status file written by a root updater that reads the request file.
@@ -1059,26 +1059,25 @@ mod tests {
             "features": ["pin"], "latest_stable": "v9.0.0",
             "releases": [
                 {"tag": "v9.0.0", "prerelease": false},
-                {"tag": "v0.7.3", "prerelease": false},
+                {"tag": "v1.0.1", "prerelease": false},
+                {"tag": "v1.0.0", "prerelease": false},
+                {"tag": "v0.99.0", "prerelease": false},
                 {"tag": "v0.7.2", "prerelease": false},
-                {"tag": "v0.7.1", "prerelease": false},
-                {"tag": "v0.5.0", "prerelease": false},
-                {"tag": "v0.7.2-alpha.1", "prerelease": true},
+                {"tag": "v1.0.0-rc.1", "prerelease": true},
             ],
         });
         let tags: Vec<String> = view(&status).releases.into_iter().map(|r| r.tag).collect();
-        assert_eq!(tags, vec!["v9.0.0", "v0.7.3", "v0.7.2"]);
+        assert_eq!(tags, vec!["v9.0.0", "v1.0.1", "v1.0.0"]);
         let (cfg, dir) = setup("floor", Some(status.to_string())).await;
-        assert_eq!(status_json(&cfg).await["min_version"], "v0.7.2");
-        // v0.7.1 lacks the DNS-rebinding fix, v0.5.0 the 0.7.1 input checks.
-        for old in ["v0.7.1", "v0.5.0", "v0.7.2-alpha.1"] {
+        assert_eq!(status_json(&cfg).await["min_version"], "v1.0.0");
+        for old in ["v0.99.0", "v0.7.2", "v1.0.0-rc.1"] {
             let body = format!(r#"{{"version":"{old}"}}"#);
             let (code, msg) = request_install(&cfg, body.as_bytes()).await;
             assert_eq!(code, StatusCode::BAD_REQUEST, "{old}");
-            assert!(msg.contains("older than v0.7.2"), "{msg}");
+            assert!(msg.contains("older than v1.0.0"), "{msg}");
             assert!(!cfg.update.request_file.exists());
         }
-        let (code, _) = request_install(&cfg, br#"{"version":"v0.7.3"}"#).await;
+        let (code, _) = request_install(&cfg, br#"{"version":"v1.0.1"}"#).await;
         assert_eq!(code, StatusCode::ACCEPTED);
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
@@ -1086,23 +1085,21 @@ mod tests {
     #[tokio::test]
     async fn the_newest_release_can_raise_the_floor_but_never_lower_it() {
         let mut status = json!({
-            "features": ["pin"], "latest_stable": "v9.0.0", "min_version": "v0.9.0",
+            "features": ["pin"], "latest_stable": "v9.0.0", "min_version": "v1.2.0",
             "releases": [
                 {"tag": "v9.0.0", "prerelease": false},
-                {"tag": "v0.9.0", "prerelease": false},
-                {"tag": "v0.8.1", "prerelease": false},
+                {"tag": "v1.2.0", "prerelease": false},
+                {"tag": "v1.1.1", "prerelease": false},
             ],
         });
         let tags: Vec<String> = view(&status).releases.into_iter().map(|r| r.tag).collect();
-        assert_eq!(tags, vec!["v9.0.0", "v0.9.0"]);
+        assert_eq!(tags, vec!["v9.0.0", "v1.2.0"]);
         let (cfg, dir) = setup("floor-up", Some(status.to_string())).await;
-        assert_eq!(status_json(&cfg).await["min_version"], "v0.9.0");
-        let (code, msg) = request_install(&cfg, br#"{"version":"v0.8.1"}"#).await;
+        assert_eq!(status_json(&cfg).await["min_version"], "v1.2.0");
+        let (code, msg) = request_install(&cfg, br#"{"version":"v1.1.1"}"#).await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{msg}");
-        assert!(msg.contains("older than v0.9.0"), "{msg}");
-        // A lower or malformed value (the file sits in a directory the web user can write)
-        // does not lower the built-in floor.
-        for bad in [json!("v0.5.0"), json!("0.9.0; x"), json!(1)] {
+        assert!(msg.contains("older than v1.2.0"), "{msg}");
+        for bad in [json!("v0.5.0"), json!("1.2.0; x"), json!(1)] {
             status["min_version"] = bad;
             assert_eq!(floor(&status), MIN_PIN_VERSION);
         }

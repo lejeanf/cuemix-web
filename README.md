@@ -270,7 +270,7 @@ Updates are never automatic. The running version is shown at the bottom right of
 
 **From the web UI.** The setup scripts install two small root systemd units next to the service. `cuemix-update-check.timer` checks GitHub every hour and writes the result, with the list of the newest releases, to `/var/lib/cuemix-web/update-status.json`. When a newer release exists, the Advanced view shows **vX available** next to the version (the page re-reads the result every 10 minutes and on reconnect; the circular-arrow button next to the version, or `pct exec <CTID> -- systemctl start cuemix-update-check.service`, checks right away), with the release notes and an **Install** button. Pressing it only writes `/var/lib/cuemix-web/update-request` (empty, or one release tag); `cuemix-update-request.path` sees that file and runs `cuemix-update --run-request` as root, with every safety check below, and the page reconnects to the new version. Meanwhile a dialog shows the steps (**Waiting for the installer**, **Downloading and verifying**, **Restarting**, **Checking the new version**, **Done**), read from the request file, the connection, the running version and the result file; **Hide** closes it and the badge brings it back. The web service itself stays unprivileged and never downloads anything.
 
-**Choosing a version.** **⋯ → Version** (Advanced settings) lists the releases (pre-releases only when the switch is on), marks the installed and the latest one, and has an **Install** button per row. Installing an older release is allowed down to the **security floor** (currently v0.7.2), but never from 1.x to 0.x (see [Releases](#releases-maintainers)), and goes through the same checks (sha256, health check, automatic rollback); the UI warns that settings added after that version (for example the speaker plug) stop working until you update again. Releases older than the floor would bring back a security hole or a serious bug: neither the UI nor the root updater installs them (only `sudo cuemix-update --version vX.Y.Z --force` from a root shell does). The newest release publishes its floor (`min-version` asset), so installed updaters pick up a higher one without being reinstalled. The request file is treated as untrusted input by the root side: read once, at most 64 bytes, one tag matching `vX.Y.Z[-pre]` (at or above the floor) or nothing, never passed through a shell, and the web service only writes tags found in the status file's release list. A second install within 30 s of the first is refused (429).
+**Choosing a version.** **⋯ → Version** (Advanced settings) lists the releases (pre-releases only when the switch is on), marks the installed and the latest one, and has an **Install** button per row. Installing an older release is allowed down to the **security floor** (currently v1.0.0), but never from 1.x to 0.x (see [Releases](#releases-maintainers)), and goes through the same checks (sha256, health check, automatic rollback); the UI warns that settings added after that version (for example the speaker plug) stop working until you update again. Releases older than the floor would bring back a security hole or a serious bug: neither the UI nor the root updater installs them (only `sudo cuemix-update --version vX.Y.Z --force` from a root shell does). The newest release publishes its floor (`min-version` asset), so installed updaters pick up a higher one without being reinstalled. The request file is treated as untrusted input by the root side: read once, at most 64 bytes, one tag matching `vX.Y.Z[-pre]` (at or above the floor) or nothing, never passed through a shell, and the web service only writes tags found in the status file's release list. A second install within 30 s of the first is refused (429).
 
 **Pre-releases** are a switch in the Version dialog, saved server-side in `/var/lib/cuemix-web/update-prefs.json` (`[storage] update_prefs_file`). It affects only what the UI offers (the update notice and the list); the root-side updater never reads it, and an install request always names its tag. Nothing is installed without a click. Until the switch has been saved once, `[update] channel` gives its default:
 
@@ -280,14 +280,14 @@ channel = "stable"        # published releases (vX.Y.Z)
 # channel = "prerelease"  # newest release, alphas/betas included (vX.Y.Z-alpha.N)
 ```
 
-**Before 1.0.0: refresh the updater once per host.** Releases from 1.0.0 on are signed with a new key. The updater that comes with 0.10.1 accepts it; an older `cuemix-update` refuses 1.0.0 (`signature check failed`, nothing is installed, the server keeps running). Updating the app does not replace `cuemix-update`, so run this once, as root, in an up-to-date checkout of this repository (`git pull`):
+**Refresh the updater once per host after installing 1.0.0.** Releases from 1.0.0 on are signed with the key in `deploy/minisign.pub`. The updater that comes with 0.10.1 or 0.11.0 trusts it and installs 1.0.0; an older `cuemix-update` refuses it (`signature check failed`, nothing is installed, the server keeps running). Updating the app does not replace `cuemix-update`, and only the updater of 1.0.0 knows the 1.0.0 floor, so run this once, as root, in an up-to-date checkout of this repository (`git pull`):
 
 | Host | Command |
 |---|---|
 | Proxmox VE (on the host) | `sudo deploy/proxmox-setup.sh --update --ctid <CTID>` (also installs the newest release in the container) |
 | Raspberry Pi / Linux | `sudo deploy/linux-setup.sh --refresh-updater` (replaces only the updater and its units) |
 
-To check, this prints one line with the new key (in Proxmox, put `pct exec <CTID> --` in front): `grep ^MINISIGN_PUBKEY_NEXT= /usr/local/sbin/cuemix-update`. The same command repairs a host that already refused 1.0.0.
+To check, this prints the key of `deploy/minisign.pub` (in Proxmox, put `pct exec <CTID> --` in front): `grep ^MINISIGN_PUBKEY= /usr/local/sbin/cuemix-update`. The same command repairs a host that already refused 1.0.0.
 
 **From a shell.** **Raspberry Pi / Linux** (installed by `linux-setup.sh`):
 
@@ -299,7 +299,7 @@ sudo cuemix-update --version v0.3.0   # pin an exact version (up or down)
 sudo cuemix-update --rollback   # go back to the previous binary
 ```
 
-From 1.x, the only way back to 0.x is `--rollback`, which restores the binary kept on the host: a 1.x host refuses the 0.x releases, which the earlier key signed.
+From 1.x, the only way back to 0.x is `--rollback`, which restores the binary kept on the host: the 0.x releases are below the floor and were signed by the earlier key.
 
 **Proxmox VE** (from the host, in your checkout): `sudo deploy/proxmox-setup.sh --update` (same `--pre` / `--version` flags, `--ctid N` to pick the container). It refreshes `cuemix-update` and the update units inside the container, then updates the binary. On the host it also refreshes the MOTU helper, udev rule and bridge post-up hook (no network reload); bridges and the container config are not changed. Inside the container, `cuemix-update` works as above (`pct exec <CTID> -- cuemix-update`).
 
@@ -307,7 +307,7 @@ From 1.x, the only way back to 0.x is `--rollback`, which restores the binary ke
 
 How an update stays safe:
 
-- The download is verified (minisign signature against the pinned release keys, then sha256) and the new binary must report the expected version before anything is replaced.
+- The download is verified (minisign signature against the pinned release key, then sha256) and the new binary must report the expected version before anything is replaced.
 - The binary is swapped atomically; the previous one is kept as `/usr/local/bin/cuemix-web.prev`.
 - After the restart, `/api/health` must answer with the new version within 15 s — otherwise the previous binary is restored automatically and the last service logs are printed.
 - `config.toml`, presets and labels are never touched. Presets carry a format version: presets saved by older versions keep loading; a preset saved by a newer version is refused with a clear message (after a rollback) instead of being misread. Unknown keys in `config.toml` (e.g. written for a newer version) are logged as warnings, not fatal.
@@ -326,28 +326,21 @@ How an update stays safe:
 - **Admin token** (optional): set `[web] admin_token = "auto"` and restart. The server creates a token in `/var/lib/cuemix-web/admin-token` and logs a pairing link once; print it again as root with `cuemix-web --config /etc/cuemix-web/config.toml --pair-link` (in a Proxmox container: `pct exec <CTID> -- cuemix-web --config /etc/cuemix-web/config.toml --pair-link`). Open that link on each phone or laptop that may install updates or change the speaker plug and OSC settings; other devices see those controls read-only, while faders, presets and power stay open to everyone. The link's host name can be replaced by the server's IP; keep the `#pair=…` part. To revoke every device, delete the token file and restart (a new one is created). Scripts send `Authorization: Bearer <token>`.
 - Resource limits: 10 s to send request headers, 256 HTTP connections, 64 WebSockets (16 per client address), 200 presets. OSC datagrams from outside the local network are ignored.
 - The service runs in a tight systemd sandbox (`systemd-analyze security cuemix-web`: about 1.4); the root update units may only write the binary and the two state directories.
-- The root updater and the setup scripts never run the app's binary as root: its `--version` check runs as `nobody`.
-- Releases are signed (minisign); the installers and `cuemix-update` only install files signed by a project key accepted for that version, under their exact name (see [Releases](#releases-maintainers)). Release jobs that run third-party build code get a read-only token, and release builds use no caches.
+- The root updater never runs the app's binary as root: its `--version` check runs as `nobody`. The setup scripts do not run it.
+- Releases are signed (minisign); the installers and `cuemix-update` only install files signed by the project key, under their exact name (see [Releases](#releases-maintainers)). Release jobs that run third-party build code get a read-only token, and release builds use no caches.
 - The web UI's npm packages are build-time only, and npm never runs their install scripts (`frontend/.npmrc` sets `ignore-scripts=true`; CI also passes `--ignore-scripts`). CI audits both dependency trees (`cargo audit`, `npm audit`).
 
 ### Releases (maintainers)
 
-Every release file is signed with [minisign](https://jedisct1.github.io/minisign/). The installers and `cuemix-update` refuse any download that is not signed by an accepted key under its exact file name (tag and architecture included), so a release changed after the fact, or a file passed off under another name, is never installed.
+Every release file is signed with [minisign](https://jedisct1.github.io/minisign/) by the key in [`deploy/minisign.pub`](deploy/minisign.pub) (ID `0C1985ECA5045AF1`), for every version. The installers and `cuemix-update` refuse any download that is not signed by that key under its exact file name (tag and architecture included), so a release changed after the fact, or a file passed off under another name, is never installed. The 0.x releases were signed by an earlier key, which nothing accepts any more, `--force` and `--version` included.
 
-| Key | ID | Accepted for |
-|---|---|---|
-| [`deploy/minisign.pub`](deploy/minisign.pub) (signs the 0.x releases) | `30378472E76D3859` | major version 0 only, on a host that runs major version 0 or a fresh install |
-| [`deploy/minisign-next.pub`](deploy/minisign-next.pub) (signs 1.0.0 and later) | `0C1985ECA5045AF1` | any version |
-
-The major version is the first number of the tag, so `1.0.0-rc.1` counts as 1. The published floor (`min-version`) follows the same rule, with the version it holds. A missing or malformed next key leaves only the first one, with its limits.
-
-A host that runs 1.0.0 or later therefore refuses every release signed with the first key, `--force` and `--version` included. So does a host whose installed version cannot be read (the binary does not run, or the service unit is there without it): a release signed with the next key repairs it. A fresh install is one with neither the binary nor the service unit. One-time setup:
+The published floor (`min-version`) is signed with the tag of its release in the trusted comment (`cuemix-web min-version v1.2.0`). `cuemix-update` reads it from the newest release that GitHub lists and ignores it unless the comment names that same tag, so an older signed floor served in its place cannot hide a raise. One-time setup:
 
 1. Generate the key pair on your own machine, with a password: `minisign -G -p minisign.pub -s cuemix-release.key` (Debian 12 or Ubuntu 23.04 and newer: `apt install minisign`). Keep `cuemix-release.key` and its password offline as a backup.
-2. Commit `minisign.pub` as `deploy/minisign.pub` and put its second line in `MINISIGN_PUBKEY` in `deploy/cuemix-update.sh`. The next key goes in `deploy/minisign-next.pub` and `MINISIGN_PUBKEY_NEXT`. CI checks both pairs (`scripts/check-release-keys.sh`).
+2. Commit `minisign.pub` as `deploy/minisign.pub` and put its second line in `MINISIGN_PUBKEY` in `deploy/cuemix-update.sh`. CI checks that both hold the same key (`scripts/check-release-keys.sh`).
 3. In GitHub: **Settings → Environments → New environment** `release`, add yourself as **required reviewer**, limit deployments to tags `v*`, and add two environment secrets: `MINISIGN_SECRET_KEY` (the whole content of `cuemix-release.key`) and `MINISIGN_PASSWORD`.
 
-To release, merge a PR made with `scripts/bump-version.sh X.Y.Z`. The merge tags `vX.Y.Z` and starts the release workflow (see [`docs/RELEASING.md`](docs/RELEASING.md)). The release workflow then pauses at **Sign release files** until you approve it. Only that job can read the key: it runs no third-party build code and checks every signature against `deploy/minisign.pub` before anything is published. Changing the key means shipping the new public key first, as the next key, in a release signed with the current one; every host then refreshes its updater (see [Updating](#updating)), since an installed updater only trusts the keys it was installed with. A host rolled back to 0.x (`--rollback`, or a failed update) accepts the first key for 0.x releases again.
+To release, merge a PR made with `scripts/bump-version.sh X.Y.Z`. The merge tags `vX.Y.Z` and starts the release workflow (see [`docs/RELEASING.md`](docs/RELEASING.md)). The release workflow then pauses at **Sign release files** until you approve it. Only that job can read the key: it runs no third-party build code and checks every signature against `deploy/minisign.pub` before anything is published. Changing the key needs a hand-over release, signed with the current key, whose updater also trusts the new one; every host then refreshes its updater (see [Updating](#updating)), since an installed updater only trusts the key it was installed with. A host rolled back to 0.x (`--rollback`, or a failed update) keeps its updater and installs 1.x releases again.
 
 `minisign` is not packaged for Ubuntu 22.04; there, install it from the upstream release before running `deploy/linux-setup.sh`.
 
