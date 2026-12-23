@@ -12,6 +12,18 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+### Security
+- The oldest installable release is now 0.10.1: older ones carry a crash in a dependency
+  (RUSTSEC-2026-0650). The highest signed floor a host has checked is remembered on it.
+- `proxmox-setup.sh` no longer builds the unsigned `main` branch by itself when no release is
+  found: it stops, and builds only with `--from-source`.
+
+### Changed
+- Without `--version`, `cuemix-update` installs only a newer version, and `--pre` takes the highest
+  one rather than the first listed. The setup scripts refuse a release below the floor and keep an
+  installed version newer than the latest release. Refresh the updater once per host
+  (`proxmox-setup.sh --update`, or `linux-setup.sh --refresh-updater`) to get this.
+
 ### Added
 - An install started from the web UI shows its steps: waiting for the installer, downloading and
   verifying, restarting, checking the new version, done. A failure or a rollback is marked on the
@@ -20,6 +32,8 @@ need attention. Preset files carry `schema_version`; see
 ### Fixed
 - An install is no longer shown as finished when the page reconnects before the updater has
   reported its result.
+- Updates work when root runs with `umask 077`, the health check follows `[network] http_bind`, and
+  a directory planted at an update request or result file no longer blocks updates.
 
 ## [0.10.1] - 2026-12-23
 

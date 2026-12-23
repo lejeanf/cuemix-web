@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+umask >>/run/umasks
 if [[ "$1" == restart && "$2" == cuemix-web ]]; then
   version="$(/usr/local/bin/cuemix-web --version)"
   status=ok

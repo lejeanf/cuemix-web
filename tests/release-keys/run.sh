@@ -18,7 +18,7 @@ DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd -- "${DIR}/../.." && pwd)"
 IMAGE="cuemix-release-keys-test"
 JOBS="${JOBS:-4}"
-SHARDS=("rules floor equality" "updater comments refresh installed" "next proxmox" "linux rollback")
+SHARDS=("rules floor equality remember" "updater comments refresh installed" "next proxmox newer" "linux rollback requests hostside")
 MUTANTS=0
 OLD_HELPER=()
 
@@ -75,7 +75,7 @@ fi
 
 groups_for() {
   case "$1" in
-    updater-*) echo rules updater comments floor next installed ;;
+    updater-*) echo rules updater comments floor next installed remember newer requests hostside ;;
     linux-*) echo linux ;;
     proxmox-*) echo proxmox ;;
     *) echo rules linux proxmox ;;

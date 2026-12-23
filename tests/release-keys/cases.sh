@@ -66,6 +66,7 @@ release() {
 latest() {
   local tag="$1" floor="${2:-}" key="${3:-}"
   printf '%s\n' "${tag}" >/srv/github/latest
+  [[ -n "${tag}" ]] || return 0
   rm -f -- "${DOWNLOADS:?}/${tag:?}/min-version" "${DOWNLOADS:?}/${tag:?}/min-version.minisig"
   if [[ -n "${floor}" ]]; then
     printf '%s\n' "${floor}" >"${DOWNLOADS}/${tag}/min-version"
@@ -92,9 +93,15 @@ checkout() {
   fi
 }
 
+forget_host() {
+  rm -rf -- /var/lib/cuemix-update /var/lib/cuemix-web /etc/cuemix-web
+  rm -f -- /srv/github/list
+}
+
 host() {
   local version="$1" helper="$2"
   rm -f -- /usr/local/bin/cuemix-web /usr/local/bin/cuemix-web.prev /usr/local/sbin/cuemix-update
+  forget_host
   mkdir -p /usr/local/sbin /var/lib/cuemix-web
   if [[ "${version}" == unreadable ]]; then
     printf '#!/bin/sh\nexit 1\n' >"${BIN}"
@@ -162,11 +169,32 @@ rule() {
   expect "${file}: version '${version}' on '${installed}', key '${current:0:6}', next key '${next:0:6}' (${#next} chars)" "${keys% }" "${expected}"
 }
 
+newer() {
+  local file="$1" a="$2" b="$3" expected="$4" got=""
+  got="$(bash -c 'source <(sed -n "/^version_newer() {\$/,/^}\$/p" "$1"); declare -F version_newer >/dev/null || exit 0; if version_newer "$2" "$3"; then echo yes; else echo no; fi' _ \
+    "/run/checkout/current/deploy/${file}" "${a}" "${b}" 2>&1)"
+  expect "${file}: ${a} is newer than ${b}" "${got}" "${expected}"
+}
+
 group_rules() {
   local file="" value="" old="" new=""
   old="$(public_key old)"
   new="$(public_key new)"
   for file in cuemix-update.sh lib/common.sh; do
+    newer "${file}" 0.10.1 0.10.0 yes
+    newer "${file}" 0.10.0 0.10.1 no
+    newer "${file}" 0.10.0 0.9.9 yes
+    newer "${file}" 1.0.0 0.99.99 yes
+    newer "${file}" 0.10.1 0.10.1 no
+    newer "${file}" 1.0.0 1.0.0-rc.1 yes
+    newer "${file}" 1.0.0-rc.1 1.0.0 no
+    newer "${file}" 1.0.0-rc.10 1.0.0-rc.2 yes
+    newer "${file}" 1.0.0-rc.2 1.0.0-rc.10 no
+    newer "${file}" 1.0.0-beta.1 1.0.0-alpha.9 yes
+    newer "${file}" 1.0.0-alpha.1 1.0.0-alpha yes
+    newer "${file}" 1.0.0-alpha 1.0.0-1 yes
+    newer "${file}" 1.0.0-1 1.0.0-alpha no
+    newer "${file}" v1.1.0-rc.1 v1.0.0 yes
     for value in 0.1.0 0.10.1 0.99.99 0.11.0-rc.1; do
       rule "${file}" "${value}" 0.10.0 "${old}" "${new}" "${new} ${old}"
       rule "${file}" "${value}" none "${old}" "${new}" "${new} ${old}"
@@ -314,7 +342,13 @@ group_installed() {
   local version="" args="" file=""
   latest v0.99.0
   for version in 1.0.0 1.0.0-rc.2; do
-    for args in "" "--force" "--version v0.99.0" "--version v0.99.0 --force"; do
+    for args in "" "--force"; do
+      host "${version}" "${CURRENT}"
+      # shellcheck disable=SC2086
+      attempt "${HELPER}" ${args}
+      expect "installed ${version}, newest is 0.99.0, options '${args}': nothing installed" "${RC}/$(installed)" "0/${version}"
+    done
+    for args in "--version v0.99.0" "--version v0.99.0 --force"; do
       host "${version}" "${CURRENT}"
       # shellcheck disable=SC2086
       attempt "${HELPER}" ${args}
@@ -322,9 +356,9 @@ group_installed() {
     done
   done
   host 1.0.0 "${CURRENT}"
-  : >/var/lib/cuemix-web/update-request
+  printf 'v0.99.0\n' >/var/lib/cuemix-web/update-request
   attempt "${HELPER}" --run-request /var/lib/cuemix-web/update-request --result-file /var/lib/cuemix-web/update-result
-  expect "installed 1.0.0, web request for the newest release, 0.99.0 signed by the old key" \
+  expect "installed 1.0.0, web request for 0.99.0 signed by the old key" \
     "$(cut -d' ' -f1 /var/lib/cuemix-web/update-result)/$(installed)" 1/1.0.0
   host 1.0.0 "${CURRENT}"
   update_to v0.99.1
@@ -369,20 +403,203 @@ group_installed() {
 
 floor_case() {
   local label="$1" floor="$2" key="$3" expected="$4"
-  latest v1.0.0 "${floor}" "${key}"
   host 0.10.1 "${CURRENT}"
-  update_to v0.10.0
+  latest v1.0.0 "${floor}" "${key}"
+  update_to v0.10.2
   expect "${label}" "${RC}/$(installed)" "${expected}"
 }
 
 group_floor() {
   floor_case "case 8: min-version 1.0.0 signed by the new key raises the floor" 1.0.0 new 2/0.10.1
-  floor_case "case 8: min-version 1.0.0 signed by the old key is ignored" 1.0.0 old 0/0.10.0
-  floor_case "min-version 0.10.1 signed by the old key raises the floor" 0.10.1 old 2/0.10.1
-  floor_case "min-version 0.10.1 signed by the new key raises the floor" 0.10.1 new 2/0.10.1
-  floor_case "min-version 1.0.0 signed by an unknown key is ignored" 1.0.0 stranger 0/0.10.0
-  floor_case "min-version 1.0.0-rc.1 is malformed and ignored" 1.0.0-rc.1 new 0/0.10.0
-  floor_case "min-version 0.1.0 never lowers the floor" 0.1.0 new 0/0.10.0
+  floor_case "case 8: min-version 1.0.0 signed by the old key is ignored" 1.0.0 old 0/0.10.2
+  floor_case "min-version 0.10.3 signed by the old key raises the floor" 0.10.3 old 2/0.10.1
+  floor_case "min-version 0.10.3 signed by the new key raises the floor" 0.10.3 new 2/0.10.1
+  floor_case "min-version 1.0.0 signed by an unknown key is ignored" 1.0.0 stranger 0/0.10.2
+  floor_case "min-version 1.0.0-rc.1 is malformed and ignored" 1.0.0-rc.1 new 0/0.10.2
+  host 0.10.1 "${CURRENT}"
+  latest v1.0.0 0.1.0 new
+  update_to v0.10.0
+  expect "min-version 0.1.0 never lowers the floor" "${RC}/$(installed)" 2/0.10.1
+  host 0.9.0 "${CURRENT}"
+  latest v0.10.0
+  attempt "${HELPER}"
+  expect "latest release 0.10.0, signed, without a min-version asset: below the built-in floor" "${RC}/$(installed)" 2/0.9.0
+  update_to v0.10.0
+  expect "0.10.0 asked for by tag: below the built-in floor" "${RC}/$(installed)" 2/0.9.0
+  attempt "${HELPER}" --version v0.10.0 --force
+  expect_installed "0.10.0 with --force from a root shell" 0.10.0
+}
+
+floor_file() { cat /var/lib/cuemix-update/floor 2>/dev/null || echo none; }
+STATUS=/var/lib/cuemix-web/update-status.json
+REQUEST=/var/lib/cuemix-web/update-request
+RESULT=/var/lib/cuemix-web/update-result
+
+check_status() { attempt "${HELPER}" "$@" --check --status-file "${STATUS}"; }
+status_field() { sed -n "s/.*\"$1\":\"\{0,1\}\([^\",]*\).*/\1/p" "${STATUS}" 2>/dev/null; }
+run_request() { attempt timeout 60 "${HELPER}" --run-request "${REQUEST}" --result-file "${RESULT}"; }
+result_code() { cut -d' ' -f1 "${RESULT}" 2>/dev/null || echo none; }
+
+group_remember() {
+  host 0.10.1 "${CURRENT}"
+  latest v1.0.0 0.10.2 new
+  check_status
+  expect "a verified floor is remembered on the host" "$(floor_file)" 0.10.2
+  latest v0.10.1
+  update_to v0.10.1
+  expect "remembered floor, release without min-version: 0.10.1 refused" "${RC}/$(installed)" 2/0.10.1
+  printf 'v0.10.1\n' >"${REQUEST}"
+  run_request
+  expect "remembered floor: web request for 0.10.1 refused" "$(result_code)/$(installed)" 2/0.10.1
+  check_status
+  expect "remembered floor reaches the status file" "$(status_field min_version)" v0.10.2
+  latest v1.0.0 0.10.1 new
+  check_status
+  expect "a lower signed floor does not replace the remembered one" "$(floor_file)" 0.10.2
+  host 0.10.1 "${CURRENT}"
+  latest v1.0.0 1.0.0 stranger
+  check_status
+  expect "a floor signed by an unknown key is not remembered" "$(floor_file)" none
+  latest v1.0.0 0.10.2 new
+  attempt "${HELPER}" --dry-run --version v0.10.2
+  expect "a dry run remembers nothing" "${RC}/$(floor_file)" 0/none
+  host 0.10.1 "${CURRENT}"
+  mkdir -m 0700 /var/lib/cuemix-update
+  printf '9.0.0; x\n' >/var/lib/cuemix-update/floor
+  latest v0.10.2
+  update_to v0.10.2
+  expect_installed "a garbled remembered floor is ignored" 0.10.2
+}
+
+group_newer() {
+  host 0.10.2 "${CURRENT}"
+  latest v0.10.1
+  attempt "${HELPER}"
+  expect "installed 0.10.2, older latest: nothing installed" "${RC}/$(installed)" 0/0.10.2
+  attempt "${HELPER}" --force
+  expect "installed 0.10.2, older latest, --force: nothing installed" "${RC}/$(installed)" 0/0.10.2
+  check_status
+  expect "installed 0.10.2, older latest: --check reports up to date" "${RC}/$(status_field update_available)" 0/false
+  : >"${REQUEST}"
+  run_request
+  expect "installed 0.10.2, older latest, empty web request: nothing installed" "$(result_code)/$(installed)" 0/0.10.2
+  update_to v0.10.1
+  expect_installed "--version still installs an older release" 0.10.1
+  latest v0.10.2
+  check_status
+  expect "installed 0.10.1, newer latest: --check reports an update" "${RC}/$(status_field update_available)" 10/true
+  attempt "${HELPER}" --force
+  expect_installed "newer latest is installed" 0.10.2
+  attempt "${HELPER}" --force
+  expect "--force reinstalls the installed version" "${RC}/$(grep -c 'updated cuemix-web 0.10.2 -> 0.10.2' <<<"${OUT}")" 0/1
+
+  host 1.0.0-rc.2 "${CURRENT}"
+  latest v0.10.2
+  attempt "${HELPER}"
+  expect "installed 1.0.0-rc.2, older stable latest: nothing installed" "${RC}/$(installed)" 0/1.0.0-rc.2
+  latest v1.0.0
+  attempt "${HELPER}"
+  expect_installed "installed 1.0.0-rc.2, latest 1.0.0: installed" 1.0.0
+
+  host 0.10.1 "${CURRENT}"
+  printf 'v0.10.2\nv1.0.0-rc.1\nv1.0.0-rc.2\n' >/srv/github/list
+  check_status --pre
+  expect "--pre: the status names the highest pre-release" "$(status_field latest_pre)" v1.0.0-rc.2
+  attempt "${HELPER}" --pre
+  expect_installed "--pre installs the highest release, not the first listed" 1.0.0-rc.2
+  host 1.0.0 "${CURRENT}"
+  printf 'v0.10.2\nv1.0.0-rc.2\n' >/srv/github/list
+  attempt "${HELPER}" --pre
+  expect "--pre: nothing listed is newer" "${RC}/$(installed)" 0/1.0.0
+}
+
+refused_request() {
+  local label="$1"
+  run_request
+  expect "${label}: refused" "$(result_code)/$(installed)" 2/0.10.1
+  expect "${label}: the result names no tag" "$(wc -w <"${RESULT}" 2>/dev/null || echo none)" 2
+  expect "${label}: request removed" "$([[ -e "${REQUEST}" || -L "${REQUEST}" ]] && echo left || echo gone)" gone
+}
+
+group_requests() {
+  latest v1.0.0
+  host 0.10.1 "${CURRENT}"
+  printf 'v0.10.2 v1.0.0\n' >"${REQUEST}"
+  refused_request "two tags"
+  host 0.10.1 "${CURRENT}"
+  printf 'v0.10.2\nv1.0.0\n' >"${REQUEST}"
+  refused_request "two lines"
+  host 0.10.1 "${CURRENT}"
+  printf 'v0.10.2%100s' '' >"${REQUEST}"
+  refused_request "oversize file"
+  host 0.10.1 "${CURRENT}"
+  printf 'v0.10.2' >/run/elsewhere
+  ln -s /run/elsewhere "${REQUEST}"
+  refused_request "symlink"
+  expect "symlink: target untouched" "$(cat /run/elsewhere)" v0.10.2
+  host 0.10.1 "${CURRENT}"
+  mkfifo "${REQUEST}"
+  refused_request "FIFO"
+  host 0.10.1 "${CURRENT}"
+  printf 'v0.10.0\n' >"${REQUEST}"
+  refused_request "tag below the floor"
+  host 0.10.1 "${CURRENT}"
+  mkdir -p "${REQUEST}/inner"
+  refused_request "planted directory"
+  host 0.10.1 "${CURRENT}"
+  printf 'v0.10.2\n' >"${REQUEST}"
+  run_request
+  expect "a good request installs" "$(result_code)/$(installed)" 0/0.10.2
+}
+
+health_of() {
+  local bind="$1" expected="$2" got=""
+  mkdir -p /etc/cuemix-web
+  printf '[network]\nhttp_bind = %s\n' "${bind}" >/etc/cuemix-web/config.toml
+  got="$(bash -c 'source "$1"; health_url' _ "${CURRENT}" 2>&1)"
+  expect "health URL for http_bind = ${bind}" "${got}" "${expected}"
+  rm -rf -- /etc/cuemix-web
+}
+
+group_hostside() {
+  health_of '"0.0.0.0:8080"' http://127.0.0.1:8080/api/health
+  health_of '"127.0.0.2:8081" # lan' http://127.0.0.2:8081/api/health
+  health_of "'192.0.2.7:9000'" http://192.0.2.7:9000/api/health
+  health_of '"[::]:9000"' 'http://[::1]:9000/api/health'
+  health_of '"[2001:db8::7]:9000"' 'http://[2001:db8::7]:9000/api/health'
+  health_of '"evil.example/x:80"' http://127.0.0.1:80/api/health
+  health_of 'junk' http://127.0.0.1:8080/api/health
+
+  latest v0.10.2
+  host 0.10.1 "${CURRENT}"
+  rm -f -- /run/umasks
+  # shellcheck disable=SC2016
+  attempt bash -c 'umask 077; exec "$1"' _ "${HELPER}"
+  expect_installed "umask 077 in the calling shell" 0.10.2
+  expect "umask 077 in the calling shell: system tools run with umask 022" "$(sort -u /run/umasks | tr '\n' ' ')" "0022 "
+
+  host 0.10.1 "${CURRENT}"
+  mkdir -p /etc/cuemix-web
+  printf '[network]\nhttp_bind = "127.0.0.2:8081"\n' >/etc/cuemix-web/config.toml
+  python3 /opt/fake-github.py --health-only 127.0.0.2 8081 &
+  local health=$!
+  sleep 1
+  update_to v0.10.2
+  expect_installed "health check on the configured bind address" 0.10.2
+  kill "${health}"
+
+  host 0.10.1 "${CURRENT}"
+  mkdir -p "${RESULT}/inner" "${STATUS}/inner"
+  printf 'v0.10.2\n' >"${REQUEST}"
+  attempt "${HELPER}" --run-request "${REQUEST}" --result-file "${RESULT}" --status-file "${STATUS}"
+  expect "planted directories at the result and status files are replaced" \
+    "$(result_code)/$(status_field installed)" 0/0.10.2
+
+  host 0.10.2 "${CURRENT}"
+  mkdir -p /var/lib/cuemix-web/update-check-request/inner
+  check_status
+  expect "planted directory at the check request is removed" \
+    "$([[ -e /var/lib/cuemix-web/update-check-request ]] && echo left || echo gone)" gone
 }
 
 group_next() {
@@ -504,12 +721,48 @@ linux_install() { /run/checkout/fresh/deploy/linux-setup.sh; }
 
 proxmox_install() {
   sed -i '/^main "\$@"$/d' /run/checkout/fresh/deploy/proxmox-setup.sh
-  bash -c 'source /run/checkout/fresh/deploy/proxmox-setup.sh; WORKDIR="$(mktemp -d)"; CTID=100; provision_container'
+  bash -c 'source /run/checkout/fresh/deploy/proxmox-setup.sh; parse_args "$@"; WORKDIR="$(mktemp -d)"; CTID=100; provision_container' _ "$@"
+}
+
+expect_below_floor() {
+  if [[ "${RC}" -ne 0 && "$(installed)" == "$2" && "${OUT}" == *"older than v$3"* ]]; then
+    ok "$1"
+  else
+    bad "$1 (expected a floor refusal keeping '$2', got exit ${RC}, '$(installed)')"
+  fi
+}
+
+floors_and_downgrades() {
+  local install="$1" umasks=""
+  checkout fresh "$(public_key new)"
+  forget_host
+  fresh "${install}" v0.10.0
+  expect_below_floor "${install}: a latest release below the floor" none 0.10.1
+  mkdir -m 0700 /var/lib/cuemix-update
+  printf '0.10.2\n' >/var/lib/cuemix-update/floor
+  fresh "${install}" v0.10.1
+  expect_below_floor "${install}: a latest release below the remembered floor" none 0.10.2
+  forget_host
+  latest v0.10.1
+  host 0.10.3 ""
+  forget_host
+  attempt "${install}"
+  expect "${install}: an older latest never replaces 0.10.3" "${RC}/$(installed)" 0/0.10.3
+  expect "${install}: and says so" "$(grep -c 'is newer than the latest release' <<<"${OUT}")" 1
+  over "${install}" 1.0.1 v1.0.0
+  expect "${install}: 1.0.0 never replaces 1.0.1" "${RC}/$(installed)" 0/1.0.1
+  forget_host
+  latest v0.10.1
+  rm -f -- /usr/local/bin/cuemix-web /etc/systemd/system/cuemix-web.service /run/umasks
+  attempt bash -c 'umask 077; "$@"' _ bash -c "$(declare -f "${install}"); ${install}"
+  umasks="$(sort -u /run/umasks 2>/dev/null | tr '\n' ' ')"
+  expect "${install} under umask 077: system tools run with umask 022" "${RC}/${umasks}" "0/0022 "
 }
 
 group_linux() {
   mkdir -p /usr/lib/systemd/system
   touch /usr/lib/systemd/system/avahi-daemon.service
+  floors_and_downgrades linux_install
   fresh_installs linux_install
   installs_over linux_install
   over linux_install 1.0.0 v1.0.0
@@ -523,9 +776,24 @@ group_linux() {
   expect_refused "linux_install over 0.10.0 while the service runs 1.0.0: 0.99.0 signed by the old key" 1.0.0
 }
 
+source_builds() {
+  checkout fresh "$(public_key new)"
+  printf '127.0.0.1 static.rust-lang.org nodejs.org\n' >>/etc/hosts
+  fresh proxmox_install ""
+  expect "no release and no --from-source: nothing is built" \
+    "$([[ "${RC}" -ne 0 ]] && echo refused)/$(grep -c 'building from main' <<<"${OUT}")/$(grep -c -- '--from-source' <<<"${OUT}")" refused/0/1
+  rm -f -- /usr/local/bin/cuemix-web /etc/systemd/system/cuemix-web.service
+  attempt proxmox_install --from-source
+  expect "--from-source builds from main" "$(grep -c 'building from main' <<<"${OUT}")" 1
+  attempt /run/checkout/current/deploy/proxmox-setup.sh --update --ctid 100 --from-source
+  expect "--from-source is refused with --update" "${RC}/$(grep -c 'from-source' <<<"${OUT}")" 1/1
+}
+
 group_proxmox() {
+  floors_and_downgrades proxmox_install
   fresh_installs proxmox_install
   installs_over proxmox_install
+  source_builds
 }
 
 equality() {

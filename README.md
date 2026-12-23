@@ -262,7 +262,7 @@ Release assets (`v*.*.*` tags) are built by `.github/workflows/release.yml`: sta
 - **Reverse proxy**: the `/ws` WebSocket needs an upgrade-aware proxy. Forward `X-Forwarded-For` and `X-Forwarded-Host` (used for the client address and the Origin check), and set `[web] trust_forwarded_headers = true` and `allowed_origins` in `config.toml`. If the proxy passes the `Host` header through unchanged, neither setting is needed. The server only answers for host names an outside site cannot own (IP addresses, `localhost`, `*.local`, the mDNS name); list any other name the UI is reached by (the proxy's public name, a router DNS name) in `[web] allowed_hosts`, or requests get **421**.
 - **HTTPS**: cuemix-web serves plain HTTP only (by design); terminate TLS at the reverse proxy. The UI switches to `wss://` by itself when loaded over `https://`. Two common pitfalls: the proxy's backend must **not** use TLS towards cuemix-web (e.g. HAProxy "Encrypt(SSL)" unchecked), and idle WebSockets need a long tunnel timeout (HAProxy: `timeout tunnel 1h`), otherwise the UI reconnects every ~30 s.
 
-Both scripts are idempotent: an existing `config.toml` is never overwritten. The service is `deploy/cuemix-web.service`, and the udev rule template is `deploy/99-motu-mk5.rules.template`.
+Both scripts are idempotent: an existing `config.toml` is never overwritten. They refuse a latest release below the security floor (`deploy/min-version`, or a higher one the host remembers), and keep an installed version that is newer than the latest release. `proxmox-setup.sh` installs signed releases only; `--from-source` builds the container's binary from the unsigned `main` branch instead. The service is `deploy/cuemix-web.service`, and the udev rule template is `deploy/99-motu-mk5.rules.template`.
 
 ## Updating
 
@@ -270,14 +270,14 @@ Updates are never automatic. The running version is shown at the bottom right of
 
 **From the web UI.** The setup scripts install two small root systemd units next to the service. `cuemix-update-check.timer` checks GitHub every hour and writes the result, with the list of the newest releases, to `/var/lib/cuemix-web/update-status.json`. When a newer release exists, the Advanced view shows **vX available** next to the version (the page re-reads the result every 10 minutes and on reconnect; the circular-arrow button next to the version, or `pct exec <CTID> -- systemctl start cuemix-update-check.service`, checks right away), with the release notes and an **Install** button. Pressing it only writes `/var/lib/cuemix-web/update-request` (empty, or one release tag); `cuemix-update-request.path` sees that file and runs `cuemix-update --run-request` as root, with every safety check below, and the page reconnects to the new version. Meanwhile a dialog shows the steps (**Waiting for the installer**, **Downloading and verifying**, **Restarting**, **Checking the new version**, **Done**), read from the request file, the connection, the running version and the result file; **Hide** closes it and the badge brings it back. The web service itself stays unprivileged and never downloads anything.
 
-**Choosing a version.** **⋯ → Version** (Advanced settings) lists the releases (pre-releases only when the switch is on), marks the installed and the latest one, and has an **Install** button per row. Installing an older release is allowed down to the **security floor** (currently v0.7.2), but never from 1.x to 0.x (see [Releases](#releases-maintainers)), and goes through the same checks (sha256, health check, automatic rollback); the UI warns that settings added after that version (for example the speaker plug) stop working until you update again. Releases older than the floor would bring back a security hole or a serious bug: neither the UI nor the root updater installs them (only `sudo cuemix-update --version vX.Y.Z --force` from a root shell does). The newest release publishes its floor (`min-version` asset), so installed updaters pick up a higher one without being reinstalled. The request file is treated as untrusted input by the root side: read once, at most 64 bytes, one tag matching `vX.Y.Z[-pre]` (at or above the floor) or nothing, never passed through a shell, and the web service only writes tags found in the status file's release list. A second install within 30 s of the first is refused (429).
+**Choosing a version.** **⋯ → Version** (Advanced settings) lists the releases (pre-releases only when the switch is on), marks the installed and the latest one, and has an **Install** button per row. Installing an older release is allowed down to the **security floor** (currently v0.10.1), but never from 1.x to 0.x (see [Releases](#releases-maintainers)), and goes through the same checks (sha256, health check, automatic rollback); the UI warns that settings added after that version (for example the speaker plug) stop working until you update again. Releases older than the floor would bring back a security hole or a serious bug: neither the UI nor the root updater installs them (only `sudo cuemix-update --version vX.Y.Z --force` from a root shell does). The newest release publishes its floor (`min-version` asset), so installed updaters pick up a higher one without being reinstalled; the highest floor whose signature checked out is kept on the host (`/var/lib/cuemix-update/floor`) and still applies when a later answer carries a lower one or none. The request file is treated as untrusted input by the root side: read once, at most 64 bytes, one tag matching `vX.Y.Z[-pre]` (at or above the floor) or nothing, never passed through a shell, and the web service only writes tags found in the status file's release list. A second install within 30 s of the first is refused (429).
 
 **Pre-releases** are a switch in the Version dialog, saved server-side in `/var/lib/cuemix-web/update-prefs.json` (`[storage] update_prefs_file`). It affects only what the UI offers (the update notice and the list); the root-side updater never reads it, and an install request always names its tag. Nothing is installed without a click. Until the switch has been saved once, `[update] channel` gives its default:
 
 ```toml
 [update]
 channel = "stable"        # published releases (vX.Y.Z)
-# channel = "prerelease"  # newest release, alphas/betas included (vX.Y.Z-alpha.N)
+# channel = "prerelease"  # highest version, alphas/betas included (vX.Y.Z-alpha.N)
 ```
 
 **Before 1.0.0: refresh the updater once per host.** Releases from 1.0.0 on are signed with a new key. The updater that comes with 0.10.1 accepts it; an older `cuemix-update` refuses 1.0.0 (`signature check failed`, nothing is installed, the server keeps running). Updating the app does not replace `cuemix-update`, so run this once, as root, in an up-to-date checkout of this repository (`git pull`):
@@ -293,11 +293,13 @@ To check, this prints one line with the new key (in Proxmox, put `pct exec <CTID
 
 ```bash
 sudo cuemix-update --check      # installed vs latest; exit 10 if an update is available
-sudo cuemix-update              # install the latest stable release
-sudo cuemix-update --pre        # include release candidates
+sudo cuemix-update              # install the latest stable release, if it is newer
+sudo cuemix-update --pre        # highest version, release candidates included
 sudo cuemix-update --version v0.3.0   # pin an exact version (up or down)
 sudo cuemix-update --rollback   # go back to the previous binary
 ```
+
+Without `--version`, `cuemix-update` only ever installs a version newer than the installed one; going back takes `--version` or `--rollback`.
 
 From 1.x, the only way back to 0.x is `--rollback`, which restores the binary kept on the host: a 1.x host refuses the 0.x releases, which the earlier key signed.
 
@@ -309,7 +311,7 @@ How an update stays safe:
 
 - The download is verified (minisign signature against the pinned release keys, then sha256) and the new binary must report the expected version before anything is replaced.
 - The binary is swapped atomically; the previous one is kept as `/usr/local/bin/cuemix-web.prev`.
-- After the restart, `/api/health` must answer with the new version within 15 s — otherwise the previous binary is restored automatically and the last service logs are printed.
+- After the restart, `/api/health` must answer, on the address of `[network] http_bind`, with the new version within 15 s — otherwise the previous binary is restored automatically and the last service logs are printed.
 - `config.toml`, presets and labels are never touched. Presets carry a format version: presets saved by older versions keep loading; a preset saved by a newer version is refused with a clear message (after a rollback) instead of being misread. Unknown keys in `config.toml` (e.g. written for a newer version) are logged as warnings, not fatal.
 
 `cuemix-update` exit codes: `0` updated or already up to date, `10` update available (`--check`), `1` error (nothing changed), `2` usage error, `4` another update is running, `5` update failed and was rolled back, `6` rollback failed (manual attention needed).

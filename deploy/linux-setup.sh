@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# cuemix-web: Linux / single-board computer setup (see docs/HANDOFF.md section 6.2).
-#
-# Installs the prebuilt static release binary, a non-root service user, the
-# config and state directories, a systemd unit, and a udev rule that gives the
-# MOTU USB CDC-Ethernet link its link-local address when it appears.
-# Targets: Raspberry Pi, SBCs, and Linux desktops (x86_64, aarch64, armv7).
-#
-# Run as root from a checkout of this repository. Idempotent: existing config
-# is never overwritten.
-#
-# Usage: sudo deploy/linux-setup.sh [--dry-run] [--uninstall] [--refresh-updater] [--help]
 
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -22,6 +12,7 @@ UPDATER_SRC="${SCRIPT_DIR}/cuemix-update.sh"
 PUBKEY_FILE="${SCRIPT_DIR}/minisign.pub"
 PUBKEY_NEXT_FILE="${SCRIPT_DIR}/minisign-next.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
+FLOOR_SRC="${SCRIPT_DIR}/min-version"
 
 CONF_DIR="/etc/cuemix-web"
 STATE_DIR="/var/lib/cuemix-web"
@@ -34,7 +25,6 @@ UPDATER_PATH="/usr/local/sbin/cuemix-update"
 RELEASE_API="https://api.github.com/repos/lejeanf/cuemix-web/releases/latest"
 RELEASE_BASE="https://github.com/lejeanf/cuemix-web/releases/download"
 
-# Defaults, overridden by deploy/linux-setup.env.
 MOTU_IFACE_IP="169.254.254.1/16"
 INSTALL_DIR="/usr/local/bin"
 SERVICE_USER="cuemix"
@@ -48,9 +38,8 @@ WORKDIR=""
 TARGET=""
 TAG=""
 ASSET_NAME=""
+KEEP_INSTALLED=""
 
-# Logging, run (dry-run aware), the WORKDIR cleanup trap, install_if_changed and
-# UPDATE_UNITS, shared with the other setup script.
 # shellcheck source-path=SCRIPTDIR source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
 
@@ -86,9 +75,6 @@ GitHub. Supported machine types: x86_64, aarch64/arm64, armv7l/armv6l.
 USAGE
 }
 
-# ---------------------------------------------------------------------------
-# Argument and environment checks
-# ---------------------------------------------------------------------------
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -139,12 +125,10 @@ require_commands() {
     [[ -f "${CONFIG_EXAMPLE}" ]] || die "missing ${CONFIG_EXAMPLE} (run from a repository checkout)"
     [[ -f "${UPDATER_SRC}" ]] || die "missing ${UPDATER_SRC} (run from a repository checkout)"
     [[ -f "${PUBKEY_FILE}" ]] || die "missing ${PUBKEY_FILE} (run from a repository checkout)"
+    [[ -f "${FLOOR_SRC}" ]] || die "missing ${FLOOR_SRC} (run from a repository checkout)"
   fi
 }
 
-# ---------------------------------------------------------------------------
-# Uninstall
-# ---------------------------------------------------------------------------
 uninstall() {
   log_step "Uninstall cuemix-web"
 
@@ -168,8 +152,6 @@ uninstall() {
     fi
   fi
 
-  # Remove the service user only if it still looks like the one this script
-  # creates (no login shell, no home directory).
   local passwd_line
   passwd_line="$(getent passwd "${SERVICE_USER}" || true)"
   if [[ -n "${passwd_line}" && "${passwd_line}" == *":/nonexistent:/usr/sbin/nologin" ]]; then
@@ -183,9 +165,6 @@ uninstall() {
   log_info "uninstall complete"
 }
 
-# ---------------------------------------------------------------------------
-# Platform detection
-# ---------------------------------------------------------------------------
 detect_target() {
   local machine
   machine="$(uname -m)"
@@ -210,8 +189,6 @@ use_deb() {
   command -v dpkg >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1
 }
 
-# detect_motu_iface : print the name of a MOTU (USB vendor 07fd) CDC-Ethernet
-# interface if one is present; return 1 otherwise.
 detect_motu_iface() {
   local dev name driver vendor
   for dev in /sys/class/net/*; do
@@ -228,9 +205,6 @@ detect_motu_iface() {
   return 1
 }
 
-# ---------------------------------------------------------------------------
-# Download and verify the release
-# ---------------------------------------------------------------------------
 resolve_tag() {
   local json=""
   if json="$(curl -fsSL -H 'Accept: application/vnd.github+json' "${RELEASE_API}" 2>/dev/null)"; then
@@ -247,7 +221,6 @@ resolve_tag() {
   log_info "latest release: ${TAG}"
 }
 
-# install_minisign : the release signature checker (cuemix-update needs it for every install).
 install_minisign() {
   command -v minisign >/dev/null 2>&1 && return 0
   log_info "installing minisign (release signature checks)"
@@ -290,14 +263,31 @@ download_release() {
     (cd -- "${WORKDIR}" && sha256sum -c "${asset}.sha256")
   fi
   ASSET_NAME="${asset}"
+  check_release_age "${installed}"
 }
 
-# ---------------------------------------------------------------------------
-# Installation steps
-# ---------------------------------------------------------------------------
+check_release_age() {
+  local installed="$1" floor=""
+  [[ "${TAG}" == v* ]] || return 0
+  floor="$(host_floor "$(tr -d '[:space:]' <"${FLOOR_SRC}")" "${HOST_FLOOR_FILE}")"
+  if version_newer "${floor}" "${TAG}"; then
+    die "${TAG} is older than v${floor}, the oldest release with every security and serious bug fix; nothing was installed"
+  fi
+  if installed_is_newer "${installed}" "${TAG}"; then
+    [[ -x "${INSTALL_DIR}/cuemix-web" ]] \
+      || die "the running cuemix-web ${installed} is newer than the latest release ${TAG}, and there is none in ${INSTALL_DIR}; not downgrading"
+    KEEP_INSTALLED="${installed}"
+    log_warn "installed cuemix-web ${installed} is newer than the latest release ${TAG}; keeping it"
+  fi
+}
+
 install_binary() {
   log_step "Install binary to ${INSTALL_DIR}"
   local src_bin
+  if [[ -n "${KEEP_INSTALLED}" ]]; then
+    log_info "keeping cuemix-web ${KEEP_INSTALLED}"
+    return 0
+  fi
   run install -d -m 0755 "${INSTALL_DIR}"
   if use_deb; then
     run mkdir -p -- "${WORKDIR}/deb"
@@ -308,8 +298,6 @@ install_binary() {
     run tar -xzf "${WORKDIR}/${ASSET_NAME}" -C "${WORKDIR}/tar"
     src_bin="${WORKDIR}/tar/cuemix-web"
   fi
-  # The .deb payload is extracted rather than registered with dpkg, so the
-  # binary location matches the systemd unit and uninstall stays complete.
   run install -m 0755 -- "${src_bin}" "${INSTALL_DIR}/cuemix-web"
 }
 
@@ -371,8 +359,6 @@ install_motu_link() {
 
   cat > "${helper_src}" <<'HELPER'
 #!/bin/sh
-# Installed by cuemix-web deploy/linux-setup.sh. Called by udev with the MOTU
-# CDC-Ethernet interface name: bring the link up and give it its link-local address.
 set -eu
 IF="$1"
 ip link set "$IF" up
@@ -396,9 +382,7 @@ configure_network_manager() {
   log_step "NetworkManager exception for the MOTU link"
   local src="${WORKDIR}/99-cuemix-motu.conf"
   cat > "${src}" <<'NMCONF'
-# Managed by cuemix-web deploy/linux-setup.sh. NetworkManager must not
-# reconfigure the MOTU CDC-Ethernet link: its link-local address is set by udev.
-# Note: this applies to every cdc_ether (USB Ethernet) device on the machine.
+# Managed by cuemix-web deploy/linux-setup.sh.
 [keyfile]
 unmanaged-devices=driver:cdc_ether
 NMCONF
@@ -444,8 +428,6 @@ install_unit() {
   install_update_units
 }
 
-# install_update_units : hourly check timer + web-requested check and install (path units).
-# Only for the default binary location, which is what cuemix-update manages.
 install_update_units() {
   if [[ "${INSTALL_DIR}" != "/usr/local/bin" ]]; then
     log_warn "update units skipped: cuemix-update only manages /usr/local/bin/cuemix-web"
@@ -458,13 +440,12 @@ install_update_units() {
   done
   run systemctl daemon-reload
   run systemctl enable --now cuemix-update-check.timer cuemix-update-check-request.path cuemix-update-request.path
-  # First check now, so the UI knows the update status right away.
   run systemctl start --no-block cuemix-update-check.service || log_warn "first update check could not start"
 }
 
 print_summary() {
   log_step "Done"
-  log_info "binary:  ${INSTALL_DIR}/cuemix-web (${TAG}, ${TARGET})"
+  log_info "binary:  ${INSTALL_DIR}/cuemix-web (${KEEP_INSTALLED:-${TAG}}, ${TARGET})"
   log_info "config:  ${CONF_DIR}/config.toml"
   log_info "web UI:  http://<this-host>:${HTTP_BIND##*:}  (mDNS: http://$(hostname -s 2>/dev/null || echo this-host).local:${HTTP_BIND##*:})"
   log_info "status:  systemctl status cuemix-web    logs: journalctl -u cuemix-web -f"
