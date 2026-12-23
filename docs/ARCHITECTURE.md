@@ -102,7 +102,7 @@ Fader de mix :  gain(p) = (p / 0.75)^K      K = (12/20) / log10(1/0.75) ≈ 4.80
 Trims       :  dB(p) = dB_mix(p · 0.75)    même courbe, 1.0 → 0 dB, plancher −100 dB
 ```
 
-Fonctions totales (NaN → silence, hors plage → borné) ; **l'OSC rejette NaN/inf** avant
+Fonctions totales (NaN et ±inf → silence, hors plage → borné) ; **l'OSC rejette NaN/inf** avant
 conversion (une valeur invalide ne coupe jamais le son).
 
 ### 3.2 Virgule fixe signée `8.24` et trames
