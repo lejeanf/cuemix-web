@@ -13,6 +13,8 @@ need attention. Preset files carry `schema_version`; see
 ## [Unreleased]
 
 ### Security
+- The Docker image is published only after the release is signed and published, behind the
+  `release` approval.
 - The highest signed version floor a host has checked is remembered on it, and applies when a
   later answer carries a lower one or none.
 - `proxmox-setup.sh` no longer builds the unsigned `main` branch by itself when no release is
@@ -25,6 +27,8 @@ need attention. Preset files carry `schema_version`; see
   (`proxmox-setup.sh --update`, or `linux-setup.sh --refresh-updater`) to get this.
 
 ### Fixed
+- Docker: presets and labels can be saved (the data volume belongs to the server's user).
+- `linux-setup.sh` no longer points the service at an older binary found in a changed `INSTALL_DIR`.
 - The **Version** tab has the check-for-updates button, so phones in the Simple view can
   check now.
 - On phones in the Advanced view, the bottom **⋯** button also shows the version, the update
@@ -40,6 +44,10 @@ need attention. Preset files carry `schema_version`; see
 - A device posing as the interface on the network can no longer exhaust the server's memory.
   Automatic discovery now only accepts link-local (`169.254.x.x`) addresses; `[motu] ip` still
   accepts any address.
+
+### Added
+- The `.deb` sets up the service, its user and the MOTU link rule.
+- `linux-setup.sh --motu-link` sets up only the MOTU link address, for Docker hosts.
 
 ## [1.0.0] - 2026-12-23
 

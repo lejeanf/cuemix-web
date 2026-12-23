@@ -9,7 +9,6 @@ repository = "https://github.com/lejeanf/cuemix-web"
 readme = "README.md"
 keywords = ["motu", "audio", "osc", "mixer", "cuemix"]
 categories = ["multimedia::audio", "network-programming"]
-# Keep the published crate free of local/private files.
 exclude = ["config.toml", "*.local.toml", "deploy/*.env", "data/", "frontend/node_modules/"]
 
 [lib]
@@ -21,49 +20,29 @@ name = "cuemix-web"
 path = "src/main.rs"
 
 [dependencies]
-# Runtime
 tokio = { version = "1.38", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "io-util"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-# MOTU binary WebSocket client (ws://<MOTU_IP>:1280). Kept at axum's own version (axum 0.8 ->
-# 0.29) so tungstenite is built once; 0.30 only adds a server-side check we do not use here and
-# a second rand/sha1/digest stack (13 crates). Bump together with axum (dependabot ignores it).
 tokio-tungstenite = "0.29"
-# HTTP + JSON WebSocket server for the frontend
 axum = { version = "0.8", features = ["ws"] }
-# The accept loop itself (axum::serve has no header-read timeout): already used by axum.
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
-# Random admin token (already in the dependency tree).
 getrandom = "0.4"
-# Frontend bundle embedded in the binary (frontend/dist must exist at build time).
-# Locked to 8.7.2 (+ rust-embed-impl/utils 8.7.2): >= 8.8 pulls sha2 0.11 ->
-# cpufeatures 0.3 (edition 2024, Rust >= 1.85) and broke the former MSRV 1.80 (pin kept; revisit now that MSRV is 1.85).
 rust-embed = { version = "8", features = ["mime-guess"] }
-# OSC over UDP
-# Without the default `std` feature: it only adds ISO-8601 formatting of OSC
-# timetags via the `time` crate (unused here — bundles run immediately), and
-# every patched `time` (>= 0.3.47, RUSTSEC-2026-0009) needs Rust 1.88 > MSRV.
 rosc = { version = "0.11", default-features = false }
-# Link-local discovery & Zeroconf
 if-addrs = "0.15"
 mdns-sd = "0.22"
-# Config, presets, labels, JSON contracts
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.2"
-# Errors & logs (no unwrap/expect in production code)
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-# HTTP Digest auth of the speaker plug (RFC 7616: SHA-256, MD5). sha2 0.10 is already in the
-# tree (rust-embed); md-5 0.10 shares its `digest` 0.10.
 sha2 = "0.11"
 md-5 = "0.11"
 
 [dev-dependencies]
-# Virtual clock for the fade and plug-sequence tests (tokio::time::pause).
 tokio = { version = "1.38", features = ["test-util"] }
 
 [profile.release]
@@ -73,13 +52,13 @@ strip = true
 opt-level = 3
 panic = "abort"
 
-# cargo-deb packaging (used by .github/workflows/release.yml)
 [package.metadata.deb]
 maintainer = "cuemix-web contributors"
 section = "sound"
 priority = "optional"
-# Static musl binary: no shared-library dependencies to resolve.
-depends = ""
+depends = "passwd, iproute2, udev"
+recommends = "avahi-daemon"
+maintainer-scripts = "deploy/deb"
 extended-description = """\
 Standalone server controlling a MOTU UltraLite-mk5 over its USB CDC-Ethernet \
 link, with an embedded dark-theme web UI and a bidirectional OSC bridge."""
@@ -87,4 +66,8 @@ assets = [
     ["target/release/cuemix-web", "usr/bin/", "755"],
     ["config.example.toml", "etc/cuemix-web/config.example.toml", "644"],
     ["README.md", "usr/share/doc/cuemix-web/README.md", "644"],
+    ["target/deb-assets/cuemix-web.service", "usr/lib/systemd/system/cuemix-web.service", "644"],
+    ["target/deb-assets/99-motu-mk5.rules", "usr/lib/udev/rules.d/99-motu-mk5.rules", "644"],
+    ["target/deb-assets/motu-linklocal", "usr/lib/cuemix-web/motu-linklocal", "755"],
+    ["deploy/99-cuemix-motu.conf", "usr/lib/NetworkManager/conf.d/99-cuemix-motu.conf", "644"],
 ]

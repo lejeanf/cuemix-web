@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+[ "$1" = remove ] || exit 0
+
+if [ -d /run/systemd/system ]; then
+  systemctl disable --now cuemix-web.service || true
+else
+  systemctl disable cuemix-web.service || true
+fi

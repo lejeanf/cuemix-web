@@ -1,19 +1,12 @@
 name: Release
 
-# Normally started by the release-tag job of ci.yml (workflow_dispatch on the tag it just created, after a
-# version bump is merged into main); a tag pushed by hand still works. A manual run on a
-# branch builds and checks, but publishes nothing. See docs/RELEASING.md.
 on:
   push:
     tags: ["v*.*.*"]
   workflow_dispatch:
 
-# No token rights by default: each job gets only what it needs. The jobs that run third-party
-# build code (npm packages, crate build scripts) can only read; writing the release and
-# pushing the image happen in jobs that run no such code.
 permissions: {}
 
-# One run per tag: a second run waits instead of racing the first to publish.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -22,8 +15,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Runs no third-party code: version checks with the repository's own script, and a refusal
-  # to publish a tag that already has a release.
   preflight:
     name: Check version
     runs-on: ubuntu-latest
@@ -63,8 +54,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          # No dependency cache in release builds: a cache written by another run must never
-          # end up in a published binary.
       - working-directory: frontend
         run: npm ci --ignore-scripts
       - working-directory: frontend
@@ -118,7 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cargo deb --no-build --no-strip --target "$TARGET" --output "dist/cuemix-web-${VERSION}-${TARGET}.deb"
+          deploy/deb/build.sh "$TARGET" "dist/cuemix-web-${VERSION}-${TARGET}.deb"
       - name: Package tar.gz and checksums
         run: |
           set -euo pipefail
@@ -140,11 +129,6 @@ jobs:
             dist/*.deb.sha256
           if-no-files-found: error
 
-  # Signs every published file with the release key (minisign). The key and its password
-  # are secrets of the protected "release" environment (required reviewer): only this job,
-  # which runs no third-party build code and has no token rights beyond reading the
-  # repository, can read them. Each signature's trusted comment names its file, and the
-  # result is checked against deploy/minisign.pub, the key the updaters pin.
   sign:
     name: Sign release files
     needs: binaries
@@ -198,7 +182,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signatures
-          # min-version too: publish uploads the very copy that was signed.
           path: |
             release/*.minisig
             release/min-version
@@ -207,7 +190,6 @@ jobs:
   publish:
     name: GitHub Release
     needs: [binaries, sign]
-    # A manual run (workflow_dispatch) builds and checks, but publishes nothing.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -224,7 +206,6 @@ jobs:
           path: release
       - name: List files
         run: ls -l release
-      # Checked again here: the approval can come hours after the preflight.
       - name: Refuse to overwrite an existing release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -247,9 +228,10 @@ jobs:
 
   docker:
     name: Docker image (ghcr.io)
-    needs: binaries
+    needs: [binaries, sign, publish]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       packages: write
@@ -257,7 +239,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The binaries of the release tarballs (same bytes as the published ones).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-{x86_64,aarch64}-unknown-linux-musl

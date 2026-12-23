@@ -68,7 +68,7 @@ changements venant du matériel sont appliqués et diffusés, **jamais renvoyés
 | `src/motu/client.rs` | Client WS, `PropCodec`, sync Option A, backoff 1→10 s, mode démo | ✅ |
 | `src/motu/discovery.rs` | IP explicite → mDNS (provisoire) → ARP + sonde TCP | 🟡 (§8) |
 | `src/osc/address.rs` | Table OSC ⇄ `Command`, conversions 0..1 ⇄ unités natives | ✅ |
-| `src/osc/bridge.rs` | UDP `rosc`, pairs (TTL 10 min, max 64), bundles ≤ 8 KiB ; **changement de réglages en direct** (`OscApply` : nouveau socket lié d'abord, l'ancien gardé en cas d'échec ; dump complet aux cibles ajoutées) | ✅ |
+| `src/osc/bridge.rs` | UDP `rosc` (sans la feature `std` : elle n'ajoute que le formatage des timetags via `time`, dont les versions corrigées dépassent la MSRV), pairs (TTL 10 min, max 64), bundles ≤ 8 KiB ; **changement de réglages en direct** (`OscApply` : nouveau socket lié d'abord, l'ancien gardé en cas d'échec ; dump complet aux cibles ajoutées) | ✅ |
 | `src/osc/settings.rs` | Réglages OSC enregistrés (`osc.json`) : `OscSettings { listen, targets }`, validation (syntaxe, ports, 8 cibles au plus, barrière sur chaque adresse résolue), lecture/écriture atomique, `start_bridge` (osc.json > `config.toml`) | ✅ |
 | `src/engine/osc.rs` | Réglages OSC côté moteur : état courant, `listening`, `error`, un seul changement à la fois ; événement `osc_settings` | ✅ |
 | `src/web/server.rs` | Axum : `/ws`, `/api/health` (`api`), SPA embarquée, `X-Forwarded-For` | ✅ |
@@ -521,13 +521,15 @@ Trois acteurs, chacun avec ses droits :
   compromis pour exécuter du code sur la machine de build. Aucun paquet du lock n'en a besoin
   (seul `fsevents`, optionnel et macOS uniquement, en déclare un).
 * `.cargo/config.toml` : résolution compatible MSRV 1.85 (`cargo update` choisit des versions compatibles).
-* `ci.yml` : frontend → rust (matrice : stable = fmt, clippy `-D warnings`, tests ; 1.85 = `cargo check`) · shell (shellcheck, `deploy/*.sh` et `deploy/lib/*.sh` ; clés de release : `scripts/check-release-keys.sh`, `tests/release-keys/run.sh` et ses mutations) · gitleaks + RFC1918.
+* `ci.yml` : frontend → rust (matrice : stable = fmt, clippy `-D warnings`, tests ; 1.85 = `cargo check`) · shell (shellcheck ; portes CI/release : `tests/packaging/workflows.py` ; clés de release : `scripts/check-release-keys.sh`, `tests/release-keys/run.sh` et ses mutations) · gitleaks + RFC1918 · `package` (binaire musl x86_64) → `smoke` (les quatre installations : Docker, `.deb`, `linux-setup.sh`, `proxmox-setup.sh` ; `tests/packaging/run.sh` et ses mutations) · security. « CI passed » dépend de tous ces jobs ; c'est le contrôle requis par le ruleset de `main`.
+* `.deb` (`deploy/deb/build.sh`, scripts `deploy/deb/`) : binaire dans `/usr/bin`, unité systemd générée depuis `deploy/cuemix-web.service`, règle udev et helper `deploy/motu-linklocal.sh`, exception NetworkManager, utilisateur `cuemix`. Pas de `cuemix-update` ni d'unités de mise à jour : sans fichier de statut, l'UI ne propose pas d'installer. `preinst` refuse une machine installée par `linux-setup.sh`, et réciproquement.
+* Docker : `/var/lib/cuemix-web` appartient à `nonroot` (65532) dans l'image, ce dont hérite un volume nommé vide. Le lien MOTU se configure sur l'hôte (`linux-setup.sh --motu-link`).
 * `deploy/lib/common.sh` : journalisation, `run` (mode `--dry-run`), nettoyage du répertoire de travail, `install_if_changed` et liste des unités de mise à jour, partagés par `linux-setup.sh` et `proxmox-setup.sh` (exécutés depuis un clone du dépôt). `cuemix-update.sh` reste autonome : il est copié seul sur la machine.
 * `security.yml` (appelé par `ci.yml` : un seul run par PR ou fusion ; il garde son déclenchement hebdomadaire et manuel) : `cargo audit` · `npm audit` · dependency-review (PR) · CodeQL ; actions épinglées par SHA de commit.
 * `release.yml` : musl x86_64/aarch64/armv7 (`cargo-zigbuild`), `.deb`, GitHub Release, image
   `ghcr.io` amd64/arm64 (distroless `nonroot`). `permissions: {}` par défaut, les jobs qui
   exécutent du code tiers (npm, scripts de build des crates) n'ont que `contents: read` ; seul `publish` a
-  `contents: write` et seul `docker` a `packages: write` ; `persist-credentials: false` partout (le jeton ne reste
+  `contents: write` et seul `docker` a `packages: write`, après `sign` et `publish` et dans l'environnement `release` ; `persist-credentials: false` partout (le jeton ne reste
   pas dans `.git/config`) ; aucun cache (npm, `rust-cache`, Docker `gha`) dans les builds de release ; `deploy/min-version`
   est publié avec la release (la copie signée par le job `sign`) et doit être ≤ au tag ; l'image Docker
   reprend le binaire des archives de la release. Toutes les actions, y compris celles de GitHub, sont

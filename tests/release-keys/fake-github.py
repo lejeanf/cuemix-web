@@ -64,6 +64,8 @@ address = ("127.0.0.1", 8080)
 if sys.argv[1] == "--health-only" and len(sys.argv) > 2:
     address = (sys.argv[2], int(sys.argv[3]))
 if sys.argv[1] != "--health-only":
+    if len(sys.argv) > 4:
+        address = (sys.argv[3], int(sys.argv[4]))
     github = http.server.ThreadingHTTPServer(("127.0.0.1", 443), GitHub)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(sys.argv[1], sys.argv[2])

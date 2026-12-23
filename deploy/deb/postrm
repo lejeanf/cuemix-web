@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+  remove|purge) ;;
+  *) exit 0 ;;
+esac
+
+if [ "$1" = purge ]; then
+  rm -f /etc/cuemix-web/config.toml
+  rmdir /etc/cuemix-web 2>/dev/null || true
+fi
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+  udevadm control --reload-rules || true
+fi

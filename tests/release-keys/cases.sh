@@ -684,6 +684,13 @@ group_linux() {
   over linux_install 1.0.1 v1.0.0
   expect "linux_install to another INSTALL_DIR beside a newer running service: refused" \
     "$([[ "${RC}" -ne 0 ]] && echo refused)/$(grep -c 'not downgrading' <<<"${OUT}")/$(installed)" refused/1/1.0.1
+  mkdir -p /opt/elsewhere
+  printf '#!/bin/sh\necho "cuemix-web 1.0.0"\n' >/opt/elsewhere/cuemix-web
+  chmod 0755 /opt/elsewhere/cuemix-web
+  over linux_install 1.0.1 v1.0.0
+  expect "linux_install to an INSTALL_DIR holding an older binary than the running one: refused" \
+    "$([[ "${RC}" -ne 0 ]] && echo refused)/$(grep -c 'not downgrading' <<<"${OUT}")/$(grep -c '^ExecStart=/usr/local/bin/' /etc/systemd/system/cuemix-web.service)" refused/1/1
+  rm -rf -- /opt/elsewhere
 }
 
 source_builds() {

@@ -42,6 +42,11 @@ MUTATIONS = {
     "installers-prerelease-numbers-as-text": (COMMON, '(( 10#${x} > 10#${y} ))', '[[ "${x}" > "${y}" ]]'),
     "installers-downgrade": (COMMON, '[[ "$1" != none && "$1" != unreadable ]] && version_newer "$1" "$2"', 'false'),
     "linux-floor-not-applied": ("deploy/linux-setup.sh", 'if version_newer "${floor}" "${TAG}"; then', 'if false; then'),
+    "linux-older-install-dir-kept": (
+        "deploy/linux-setup.sh",
+        'if [[ "${present}" == none || "${present}" == unreadable ]] || installed_is_newer "${installed}" "${present}"; then',
+        'if [[ ! -x "${INSTALL_DIR}/cuemix-web" ]]; then',
+    ),
     "linux-umask-inherited": ("deploy/linux-setup.sh", "umask 022\n", ""),
     "proxmox-floor-not-applied": ("deploy/proxmox-setup.sh", 'if version_newer "${floor}" "${TAG}"; then', 'if false; then'),
     "proxmox-umask-inherited": ("deploy/proxmox-setup.sh", "set -euo pipefail\numask 022\n\nSCRIPT", "set -euo pipefail\n\nSCRIPT"),
