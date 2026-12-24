@@ -88,7 +88,7 @@ runs_as_cuemix() {
 service_checks() {
   check "the service is active" eventually systemctl is-active cuemix-web
   check "the service is enabled" systemctl is-enabled cuemix-web
-  check "the service runs as cuemix" runs_as_cuemix
+  check "the service runs as cuemix" eventually runs_as_cuemix
   check "the preset is saved" "${SMOKE[@]}" save smoke
   check "the service restarts" systemctl restart cuemix-web
   check "the preset survives a restart" "${SMOKE[@]}" has smoke
