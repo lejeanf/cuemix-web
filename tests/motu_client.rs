@@ -85,10 +85,15 @@ fn client_cfg(port: u16) -> ClientConfig {
         throttle_interval: Duration::from_millis(25),
         demo_fallback: true,
         sync_window: Duration::from_millis(100),
+        idle_timeout: Duration::from_secs(5),
     }
 }
 
 fn start_client(port: u16) -> Harness {
+    start_client_with(client_cfg(port))
+}
+
+fn start_client_with(cfg: ClientConfig) -> Harness {
     let (cmd, commands) = mpsc::channel(1024);
     let (events_tx, events) = mpsc::channel(4096);
     let (trigger, shutdown) = shutdown_channel();
@@ -96,7 +101,7 @@ fn start_client(port: u16) -> Harness {
         commands,
         events: events_tx,
     };
-    let task = tokio::spawn(run_with_codec(client_cfg(port), TestCodec, link, shutdown));
+    let task = tokio::spawn(run_with_codec(cfg, TestCodec, link, shutdown));
     Harness {
         cmd,
         events,
@@ -360,6 +365,50 @@ async fn offline_retries_do_not_flap_between_demo_and_connecting() {
         vec![ConnectionStatus::Connecting, ConnectionStatus::Demo]
     );
     h.stop().await;
+}
+
+const IDLE: Duration = Duration::from_millis(200);
+
+#[tokio::test]
+async fn a_device_that_goes_silent_without_closing_is_a_lost_link() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = tokio::spawn(async move {
+        let (s, _) = listener.accept().await.expect("accept");
+        let _ws = tokio_tungstenite::accept_async(s).await.expect("ws");
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    let mut h = start_client_with(ClientConfig {
+        idle_timeout: IDLE,
+        ..client_cfg(port)
+    });
+    wait_online(&mut h).await;
+    h.wait_for(|e| matches!(e, DeviceEvent::Status(ConnectionStatus::Connecting)))
+        .await;
+    h.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_quiet_device_that_answers_pings_stays_online() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = tokio::spawn(async move {
+        let (s, _) = listener.accept().await.expect("accept");
+        let mut ws = tokio_tungstenite::accept_async(s).await.expect("ws");
+        while let Some(Ok(_)) = ws.next().await {}
+    });
+    let mut h = start_client_with(ClientConfig {
+        idle_timeout: IDLE,
+        ..client_cfg(port)
+    });
+    wait_online(&mut h).await;
+    tokio::time::sleep(IDLE * 6).await;
+    while let Ok(ev) = h.events.try_recv() {
+        assert!(!matches!(ev, DeviceEvent::Status(_)), "{ev:?}");
+    }
+    h.stop().await;
+    server.abort();
 }
 
 #[tokio::test]
