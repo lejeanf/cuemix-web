@@ -1,7 +1,9 @@
 import base64
+import ctypes
 import json
 import os
 import socket
+import struct
 import sys
 import time
 import urllib.error
@@ -63,8 +65,28 @@ def send(command):
             except TimeoutError:
                 pass
 
+def watch(directory):
+    libc = ctypes.CDLL(None, use_errno=True)
+    events = {0x80: "moved", 0x100: "created"}
+    queue = libc.inotify_init()
+    if queue < 0 or libc.inotify_add_watch(queue, directory.encode(), sum(events)) < 0:
+        raise SystemExit(f"cannot watch {directory}")
+    print("ready", flush=True)
+    while True:
+        data = os.read(queue, 65536)
+        offset = 0
+        while offset < len(data):
+            _, mask, _, length = struct.unpack_from("iIII", data, offset)
+            name = data[offset + 16 : offset + 16 + length].rstrip(b"\0").decode()
+            offset += 16 + length
+            for bit, kind in events.items():
+                if mask & bit:
+                    print(kind, name, flush=True)
+
 def main():
     action = sys.argv[1]
+    if action == "watch":
+        watch(sys.argv[2])
     if action == "up":
         ok = wait_for(lambda: fetch("/api/health")["status"] == "ok")
     elif action == "save":

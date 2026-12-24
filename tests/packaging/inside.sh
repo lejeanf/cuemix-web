@@ -85,6 +85,39 @@ runs_as_cuemix() {
   [[ "$(stat -c %U "/proc/${pid}")" == cuemix ]]
 }
 
+nm_unmanaged() {
+  local link="$1" vendor="$2"
+  ip link show "${link}" >/dev/null 2>&1 || ip link add "${link}" type dummy || return 1
+  printf 'SUBSYSTEM=="net", KERNEL=="%s", ENV{ID_VENDOR_ID}="%s", ENV{ID_USB_DRIVER}="cdc_ether"\n' \
+    "${link}" "${vendor}" >/etc/udev/rules.d/90-smoke.rules
+  udevadm control --reload-rules 2>/dev/null || true
+  local out=""
+  out="$(udevadm test "/sys/class/net/${link}" 2>&1)" || { printf '%s\n' "${out}"; return 1; }
+  rm -f -- /etc/udev/rules.d/90-smoke.rules
+  grep -qx 'NM_UNMANAGED=1' <<<"${out}"
+}
+
+network_manager_checks() {
+  check "NetworkManager leaves the MOTU link alone" nm_unmanaged smoke0 07fd
+  check "NetworkManager keeps other USB network devices" bash -c "$(declare -f nm_unmanaged); ! nm_unmanaged smoke1 0bda"
+  check "no NetworkManager setting takes every cdc_ether device" \
+    bash -c '! grep -rs driver:cdc_ether /etc/NetworkManager /usr/lib/NetworkManager'
+}
+
+watch_state() {
+  systemd-run --quiet --unit=smoke-watch --property=StandardOutput=file:/run/smoke/renames \
+    python3 "${TREE}/tests/packaging/smoke.py" watch "${STATE}" || exit 2
+  eventually grep -qx ready /run/smoke/renames || exit 2
+}
+
+renamed_into_place() {
+  eventually grep -qx "moved $1" /run/smoke/renames || { cat /run/smoke/renames; return 1; }
+  if grep -qx "created $1" /run/smoke/renames; then
+    cat /run/smoke/renames
+    return 1
+  fi
+}
+
 service_checks() {
   check "the service is active" eventually systemctl is-active cuemix-web
   check "the service is enabled" systemctl is-enabled cuemix-web
@@ -101,12 +134,19 @@ variant_linux() {
   check "--motu-link installs no service" test ! -e /etc/systemd/system/cuemix-web.service
   check "the udev rule runs the helper" rule_runs /etc/udev/rules.d/99-motu-mk5.rules /usr/local/sbin/cuemix-motu-linklocal
   check "the MOTU link gets its address" link_gets_address /usr/local/sbin/cuemix-motu-linklocal
+  mkdir -p /etc/NetworkManager/conf.d
+  printf '[keyfile]\nunmanaged-devices=driver:cdc_ether\n' >/etc/NetworkManager/conf.d/99-cuemix-motu.conf
   check "linux-setup.sh installs" "${TREE}/deploy/linux-setup.sh"
+  check "an earlier NetworkManager exception is removed" test ! -e /etc/NetworkManager/conf.d/99-cuemix-motu.conf
+  network_manager_checks
   service_checks
+  watch_state
   check "the web UI's check request is made" "${SMOKE[@]}" check-now
   check "the check request is picked up" eventually test ! -e "${STATE}/update-check-request"
   check "the web UI's install request is made" "${SMOKE[@]}" install
   check "the install request is picked up" eventually grep -q "^0 " "${STATE}/update-result"
+  check "the result file is renamed into place" renamed_into_place update-result
+  check "the status file is renamed into place" renamed_into_place update-status.json
   check "the .deb refuses a setup-script install" refused_with "already installed by deploy/linux-setup.sh" dpkg -i "${ASSETS}"/*.deb
 }
 
@@ -117,7 +157,14 @@ variant_deb() {
   check "the MOTU link gets its address" link_gets_address /usr/lib/cuemix-web/motu-linklocal
   check "the web UI offers no update" "${SMOKE[@]}" no-updates
   check "linux-setup.sh refuses a .deb install" refused_with "installed from the .deb" "${TREE}/deploy/linux-setup.sh"
+  network_manager_checks
+  apt-mark hold cuemix-web >/dev/null
+  check "linux-setup.sh refuses a held .deb install" refused_with "installed from the .deb" "${TREE}/deploy/linux-setup.sh" --dry-run
+  apt-mark unhold cuemix-web >/dev/null
   check "dpkg installs over it" dpkg -i "${ASSETS}"/*.deb
+  mkdir -p "${STATE}/update-request/inner"
+  check "dpkg installs over a planted request directory" dpkg -i "${ASSETS}"/*.deb
+  check "the planted request directory is gone" test ! -e "${STATE}/update-request"
   check "the preset survives a dpkg update" "${SMOKE[@]}" has smoke
   check "dpkg removes it" dpkg -r cuemix-web
   check "the service stops with the package" bash -c '! systemctl is-active cuemix-web'
