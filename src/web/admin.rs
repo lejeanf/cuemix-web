@@ -376,4 +376,12 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test]
+    async fn an_unreadable_token_file_is_an_error_not_a_missing_one() {
+        let dir = crate::test_tmp::test_dir("admin", "unreadable");
+        std::fs::create_dir_all(&*dir).unwrap();
+        assert!(read_token(&dir).await.is_err());
+        assert!(read_token(&dir.join("none")).await.unwrap().is_none());
+    }
 }

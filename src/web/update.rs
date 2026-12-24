@@ -1551,4 +1551,76 @@ mod tests {
             false
         );
     }
+
+    #[test]
+    fn a_cooldown_counts_whole_seconds_up() {
+        let gate = Cooldown::new(std::time::Duration::from_secs(30));
+        assert_eq!(gate.remaining(), None);
+        gate.mark();
+        assert_eq!(gate.remaining(), Some(30));
+    }
+
+    #[test]
+    fn either_release_field_means_the_status_lists_releases() {
+        assert!(view(&json!({"releases": []})).lists_releases);
+        assert!(view(&json!({"latest_stable": "v9.0.0"})).lists_releases);
+        assert!(!view(&json!({})).lists_releases);
+    }
+
+    #[tokio::test]
+    async fn the_pending_version_is_never_a_truncated_tag() {
+        let (cfg, _dir) = setup("pending", None).await;
+        let path = &cfg.update.request_file;
+        let longest = format!("v1.0.0-{}", "a".repeat(MAX_TAG_BYTES - 7));
+        tokio::fs::write(path, &longest).await.unwrap();
+        assert_eq!(pending_version(path).await, Some(longest.clone()));
+        tokio::fs::write(path, format!("{longest}b")).await.unwrap();
+        assert_eq!(pending_version(path).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_cannot_be_written_is_a_server_error() {
+        let (mut cfg, dir) = setup("unwritable", Some(status_with_check())).await;
+        cfg.update.request_file = dir.join("missing").join("update-request");
+        assert_eq!(
+            request_install(&cfg, b"").await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let gate = Cooldown::new(std::time::Duration::ZERO);
+        assert_eq!(
+            queue_check(&cfg, &gate, b"").await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[tokio::test]
+    async fn the_body_limit_is_inclusive_on_both_write_routes() {
+        let (cfg, dir) = setup("limit", Some(status_with_check())).await;
+        let (addr, _trigger) = start(&cfg, &dir).await;
+        for path in ["/api/update", "/api/update/check"] {
+            let over = " ".repeat(MAX_BODY_BYTES + 1);
+            assert_eq!(http(addr, "POST", path, true, &over).await.0, 413, "{path}");
+            let full = " ".repeat(MAX_BODY_BYTES);
+            assert_eq!(http(addr, "POST", path, true, &full).await.0, 202, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_preferences_are_answered_as_json() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (cfg, dir) = setup("prefs-type", None).await;
+        let (addr, _trigger) = start(&cfg, &dir).await;
+        let body = r#"{"show_prerelease":true}"#;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "PUT /api/update/prefs HTTP/1.1\r\nhost: {addr}\r\nx-cuemix-update: 1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        let out = out.to_ascii_lowercase();
+        assert!(out.starts_with("http/1.1 200"), "{out}");
+        assert!(out.contains("content-type: application/json"), "{out}");
+    }
 }

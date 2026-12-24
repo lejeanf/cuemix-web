@@ -401,6 +401,7 @@ mod tests {
 mod compat_tests {
     use super::*;
     use crate::state::{Param, Reverb, Topology};
+    use crate::test_tmp::test_dir;
 
     /// Frozen v1 preset (written by cuemix-web 0.3). Never edit it: it guards
     /// that later versions keep reading presets saved then.
@@ -617,5 +618,27 @@ mod compat_tests {
         tokio::fs::write(&file, "{{{ not json").await.unwrap();
         assert!(load_labels(&file).await.is_err());
         let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn only_a_missing_path_reads_as_empty() {
+        let dir = test_dir("test", "unreadable");
+        std::fs::create_dir_all(dir.join(SIMPLE_HIDDEN_FILE)).unwrap();
+        std::fs::write(dir.join("plain"), "x").unwrap();
+        assert!(PresetStore::new(dir.join("plain")).list().await.is_err());
+        assert!(PresetStore::new(&*dir).load_hidden().await.is_err());
+        assert!(load_labels(&dir).await.is_err());
+    }
+
+    #[test]
+    fn a_preset_takes_the_name_of_its_file() {
+        let st = MotuState::new(crate::state::Topology::default());
+        let text = serde_json::json!({
+            "schema_version": PRESET_SCHEMA_VERSION,
+            "name": "inner",
+            "state": st,
+        })
+        .to_string();
+        assert_eq!(parse_preset("outer", &text).unwrap().name, "outer");
     }
 }

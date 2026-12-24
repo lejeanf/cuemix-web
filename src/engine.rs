@@ -1656,4 +1656,43 @@ mod tests {
             ServerEvent::Error { .. }
         ));
     }
+
+    #[tokio::test]
+    async fn deleting_a_hidden_preset_rewrites_the_saved_simple_view_list() {
+        let (h, _link, dir) = setup("delhidden").await;
+        let mut rx = h.subscribe();
+        let o = Origin::Web(3);
+        async fn presets_ev(rx: &mut broadcast::Receiver<Envelope>) {
+            while !matches!(next(rx).await.event, ServerEvent::Presets { .. }) {}
+        }
+        for n in ["A", "B", "C"] {
+            h.command(o, Command::SavePreset { name: n.into() })
+                .await
+                .unwrap();
+            presets_ev(&mut rx).await;
+        }
+        for n in ["A", "B"] {
+            h.command(
+                o,
+                Command::SetPresetInSimple {
+                    name: n.into(),
+                    show: false,
+                },
+            )
+            .await
+            .unwrap();
+            presets_ev(&mut rx).await;
+        }
+        let store = crate::presets::PresetStore::new(dir.join("presets"));
+        h.command(o, Command::DeletePreset { name: "A".into() })
+            .await
+            .unwrap();
+        presets_ev(&mut rx).await;
+        assert_eq!(store.load_hidden().await.unwrap(), vec!["B"]);
+        h.command(o, Command::DeletePreset { name: "B".into() })
+            .await
+            .unwrap();
+        presets_ev(&mut rx).await;
+        assert!(store.load_hidden().await.unwrap().is_empty());
+    }
 }
