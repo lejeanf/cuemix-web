@@ -1,23 +1,7 @@
 #!/usr/bin/env bash
-# cuemix-web: Proxmox VE host setup (see docs/HANDOFF.md section 6.1).
-#
-# Creates an unprivileged Debian 12 LXC container that runs cuemix-web, with:
-#   - eth0 on the LAN bridge (static address, gateway),
-#   - eth1 on an isolated MOTU bridge (no IP, no gateway) with the container
-#     side at 169.254.254.1/16,
-# and installs the udev rule that moves the MOTU CDC-Ethernet link onto that
-# bridge when the interface appears, plus a post-up hook on the bridge that
-# re-attaches it after every network reload (ifupdown2 `ifreload -a`, or
-# "Apply Configuration" in the Proxmox GUI, detaches undeclared ports). A
-# systemd timer (every 30 s) re-attaches it too, and NetworkManager (when the
-# host runs it) is told to leave the MOTU link unmanaged.
-#
-# Run as root on the Proxmox VE host, from a checkout of this repository.
-# Idempotent: re-running keeps existing bridges, rules, containers and config.
-#
-# Usage: sudo deploy/proxmox-setup.sh [--dry-run] [--help]
 
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -41,9 +25,8 @@ WORKDIR=""
 MODE="provision"
 CTID_ARG=""
 UPDATE_ARGS=()
+FROM_SOURCE=0
 
-# Logging, run (dry-run aware), the WORKDIR cleanup trap, install_if_changed and
-# UPDATE_UNITS, shared with the other setup script.
 # shellcheck source-path=SCRIPTDIR source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
 
@@ -56,13 +39,16 @@ isolated MOTU bridge (no gateway), and the udev rule that attaches the
 MOTU USB CDC-Ethernet link to that bridge.
 
 Usage:
-  sudo deploy/proxmox-setup.sh [--dry-run] [--help]
+  sudo deploy/proxmox-setup.sh [--from-source] [--dry-run] [--help]
   sudo deploy/proxmox-setup.sh --update [--pre | --version vX.Y.Z[-pre]]
                                [--ctid N] [--dry-run]
 
 Options:
   -n, --dry-run     Print every action without changing the system.
   -h, --help        Show this help and exit.
+  --from-source     Build the container's cuemix-web from the unsigned main
+                    branch instead of installing a signed release (slow).
+                    Without it, nothing unsigned is ever built.
   --update          Update cuemix-web inside the existing container: pushes the
                     current cuemix-update.sh and runs it there. Also refreshes
                     the host MOTU helper, udev rule, bridge post-up hook and
@@ -85,15 +71,13 @@ ifreload (ifupdown2), udevadm, and network access to GitHub.
 USAGE
 }
 
-# ---------------------------------------------------------------------------
-# Argument and environment checks
-# ---------------------------------------------------------------------------
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h|--help) usage; exit 0 ;;
       -n|--dry-run) DRY_RUN=1 ;;
       --update) MODE="update" ;;
+      --from-source) FROM_SOURCE=1 ;;
       --pre) UPDATE_ARGS+=(--pre) ;;
       --version)
         [[ $# -ge 2 ]] || die "--version requires a tag, e.g. --version v0.2.0"
@@ -109,6 +93,9 @@ parse_args() {
     esac
     shift
   done
+  if [[ "${MODE}" == "update" && "${FROM_SOURCE}" -eq 1 ]]; then
+    die "--from-source does not apply to --update"
+  fi
   if [[ "${MODE}" != "update" ]]; then
     if [[ "${#UPDATE_ARGS[@]}" -gt 0 || -n "${CTID_ARG}" ]]; then
       die "--pre, --version and --ctid only apply together with --update"
@@ -142,14 +129,11 @@ preflight() {
   [[ -f "${UNIT_FILE}" ]] || die "missing ${UNIT_FILE} (run from a repository checkout)"
   [[ -f "${CONFIG_EXAMPLE}" ]] || die "missing ${CONFIG_EXAMPLE} (run from a repository checkout)"
   [[ -f "${UPDATE_SCRIPT}" ]] || die "missing ${UPDATE_SCRIPT} (run from a repository checkout)"
+  [[ -f "${SCRIPT_DIR}/min-version" ]] || die "missing ${SCRIPT_DIR}/min-version (run from a repository checkout)"
   release_pubkey >/dev/null
 }
 
-# ---------------------------------------------------------------------------
-# Settings
-# ---------------------------------------------------------------------------
 load_config() {
-  # Bash sets HOSTNAME itself; clear it so only the env file can define it.
   unset HOSTNAME
   if [[ -f "${ENV_FILE}" ]]; then
     log_info "loading ${ENV_FILE}"
@@ -162,7 +146,6 @@ load_config() {
   MOTU_IP="${MOTU_IP:-}"
 }
 
-# ask VARNAME "Question" "default" : keep a value already set, else prompt.
 ask() {
   local name="$1" question="$2" default="${3:-}" value=""
   if [[ -n "${!name:-}" ]]; then
@@ -205,7 +188,6 @@ collect_settings() {
   ask MOTU_BRIDGE "Isolated MOTU bridge (no gateway)" "vmbr2"
   MOTU_IP="${MOTU_IP:-169.254.254.1/16}"
 
-  # CTID is assigned by `ask` above (printf -v).
   # shellcheck disable=SC2153
   if ! [[ "${CTID}" =~ ^[0-9]+$ ]] || (( CTID < 100 )); then
     die "CTID must be an integer >= 100"
@@ -229,19 +211,11 @@ collect_settings() {
   log_info "storage=${STORAGE} motu_bridge=${MOTU_BRIDGE} motu_ip=${MOTU_IP}"
 }
 
-# ---------------------------------------------------------------------------
-# Host: isolated MOTU bridge
-# ---------------------------------------------------------------------------
-# interfaces_sources_cfg : true when /etc/network/interfaces loads our bridge
-# file, through `source <dir>/*`, `source <our file>` or `source-directory`.
 interfaces_sources_cfg() {
   grep -qsE '^[[:space:]]*(source[[:space:]]+/etc/network/interfaces\.d/(\*|cuemix-motu\.cfg)|source-directory[[:space:]]+/etc/network/interfaces\.d/?)[[:space:]]*$' \
     /etc/network/interfaces
 }
 
-# ensure_interfaces_source : without this, ifreload never sees the bridge
-# file, the bridge is not created and the container cannot start.
-# Only our own file is sourced, so no other file in interfaces.d is activated.
 ensure_interfaces_source() {
   local line="source ${MOTU_BRIDGE_CFG}" backup answer=""
   interfaces_sources_cfg && return 0
@@ -283,7 +257,6 @@ ensure_motu_bridge() {
     for port in /sys/class/net/"${br}"/brif/*; do
       [[ -e "${port}" ]] || continue
       name="$(basename -- "${port}")"
-      # Our own container's tap devices are expected; anything else is not.
       if [[ "${name}" == "tap${CTID}i"* ]]; then
         continue
       fi
@@ -315,39 +288,23 @@ ensure_motu_bridge() {
 
   ensure_interfaces_source
 
-  # The helper must exist before the reload: the bridge's post-up calls it.
   install_host_udev
 
   if [[ "${needs_reload}" -eq 1 ]]; then
     run ifreload -a
   fi
 
-  # The container's eth1 needs this bridge: fail here, not at `pct start`.
   if [[ "${DRY_RUN}" -eq 0 && ! -d "/sys/class/net/${br}/bridge" ]]; then
     die "${br} was not created by 'ifreload -a'; check that /etc/network/interfaces loads ${MOTU_BRIDGE_CFG} (ifquery ${br})"
   fi
 
-  # Attach a MOTU that is already plugged in (no-op without one).
   run "${HOST_HELPER}" --all
 }
 
-# write_motu_bridge_cfg BRIDGE : (re)write MOTU_BRIDGE_CFG; returns 0 when it
-# changed. Does not reload the network.
-#
-# ifupdown2 removes every port that is not listed in bridge-ports whenever it
-# brings the bridge up again (`ifreload -a`, "Apply Configuration" in the GUI);
-# Proxmox only exempts tap/veth/fwpr ports. The MOTU link (enx<mac>) cannot be
-# listed, because a missing port would fail the bridge while the MOTU is
-# unplugged, so it is detached on every reload. post-up runs after that port
-# sync on each reload and at boot, and re-attaches whatever MOTU is present.
 write_motu_bridge_cfg() {
   local br="$1" cfg_tmp="${WORKDIR}/motu-bridge.cfg"
   cat > "${cfg_tmp}" <<EOF
 # Managed by cuemix-web deploy/proxmox-setup.sh.
-# Isolated MOTU bridge: no IP address, no gateway. The MOTU USB link is
-# attached by the udev rule ${UDEV_RULE} when it is plugged in, and again by
-# post-up after every network reload (ifreload -a / "Apply Configuration"
-# detaches ports that are not listed in bridge-ports).
 auto ${br}
 iface ${br} inet manual
     bridge-ports none
@@ -370,34 +327,17 @@ EOF
   return 0
 }
 
-# ---------------------------------------------------------------------------
-# Host: udev rule and helper
-# ---------------------------------------------------------------------------
 install_host_udev() {
   log_step "MOTU udev rule and helper (host)"
   local helper_src="${WORKDIR}/motu-bridge-helper" rule_src="${WORKDIR}/99-motu-mk5.rules"
   local service_src="${WORKDIR}/cuemix-motu-bridge.service" timer_src="${WORKDIR}/cuemix-motu-bridge.timer"
   local changed=0 units_changed=0
 
-  # Order matters: bring the link up first, then enslave it to the bridge.
   cat > "${helper_src}" <<'HELPER'
 #!/bin/sh
-# Installed by cuemix-web deploy/proxmox-setup.sh. Attaches the MOTU
-# CDC-Ethernet link to the isolated MOTU bridge (link up, then add to bridge).
-#
-#   cuemix-motu-bridge IFACE   udev, when the MOTU interface appears
-#   cuemix-motu-bridge --all   bridge post-up (after every ifreload), the
-#                              30 s systemd timer, or by hand: attach every
-#                              MOTU link present (USB vendor 07fd, driver
-#                              cdc_ether) and tell NetworkManager, if running,
-#                              to leave it unmanaged. No-op when none is
-#                              plugged in; always exits 0.
 set -eu
 BRIDGE="@BRIDGE@"
 
-# say LEVEL MSG : print MSG and, when logger exists, send it to the journal at
-# LEVEL. The timer's unit keeps only notice and above (LogLevelMax), so the
-# journal holds the re-attach events, not one start/stop pair every 30 s.
 say() {
   lvl="$1"; shift
   if [ "$lvl" = warning ]; then echo "$*" >&2; else echo "$*"; fi
@@ -419,13 +359,9 @@ fi
 for dev in /sys/class/net/*; do
   [ -e "$dev/device/driver" ] || continue
   [ "$(basename "$(readlink -f "$dev/device/driver")")" = "cdc_ether" ] || continue
-  # device -> USB interface; its parent USB device holds idVendor.
   vendor="$(cat "$(dirname "$(readlink -f "$dev/device")")/idVendor" 2>/dev/null || true)"
   [ "$vendor" = "07fd" ] || continue
   name="$(basename "$dev")"
-  # NetworkManager would DHCP this link and its re-activations detach it from
-  # the bridge. Only here (not in the udev path): no D-Bus from udev RUN.
-  # timeout: a wedged NetworkManager must not hold up the re-attach.
   if command -v nmcli >/dev/null 2>&1     && timeout 5 nmcli -t -f RUNNING general 2>/dev/null | grep -q '^running$'; then
     timeout 5 nmcli device set "$name" managed no >/dev/null 2>&1 || true
   fi
@@ -443,17 +379,6 @@ HELPER
   sed -i "s|@BRIDGE@|${MOTU_BRIDGE}|" "${helper_src}"
 
   sed "s|@HELPER@|${HOST_HELPER}|" "${UDEV_TEMPLATE}" > "${rule_src}"
-  # Proxmox host only (not in the shared template): a NetworkManager running
-  # on a PVE host would DHCP the MOTU link, and its re-activations detach the
-  # link from the isolated bridge. ACTION!="remove" keeps the property on
-  # `change` events too (udev recomputes properties for every event).
-  cat >> "${rule_src}" <<'NMRULE'
-
-# NetworkManager must ignore the MOTU link (cuemix-web, Proxmox host).
-ACTION!="remove", SUBSYSTEM=="net", ENV{ID_VENDOR_ID}=="07fd", ENV{ID_USB_DRIVER}=="cdc_ether", ENV{NM_UNMANAGED}="1"
-NMRULE
-
-  # Watchdog: re-attach the link every 30 s if anything detaches it.
   cat > "${service_src}" <<SERVICE
 [Unit]
 Description=cuemix-web: keep the MOTU link on its isolated bridge
@@ -462,7 +387,6 @@ Description=cuemix-web: keep the MOTU link on its isolated bridge
 Type=oneshot
 ExecStart=${HOST_HELPER} --all
 TimeoutStartSec=20
-# Journal: re-attach events only, not a start/finish pair every 30 s.
 LogLevelMax=notice
 NoNewPrivileges=yes
 ProtectHome=yes
@@ -498,9 +422,6 @@ TIMER
   fi
 }
 
-# ---------------------------------------------------------------------------
-# Container template and creation
-# ---------------------------------------------------------------------------
 TEMPLATE_VOLID=""
 
 ensure_template() {
@@ -578,9 +499,6 @@ start_container() {
   die "container ${CTID} has no default route after 120 s; check net0 (${WAN_BRIDGE}, ${WAN_GW})"
 }
 
-# ---------------------------------------------------------------------------
-# Container provisioning
-# ---------------------------------------------------------------------------
 release_pubkey() {
   local key=""
   key="$(key_in_file "${SCRIPT_DIR}/minisign.pub")"
@@ -590,8 +508,8 @@ release_pubkey() {
 
 write_provision_script() {
   {
-    printf '#!/usr/bin/env bash\nset -euo pipefail\n\n'
-    declare -f accepted_keys verify_release
+    printf '#!/usr/bin/env bash\nset -euo pipefail\numask 022\n\n'
+    declare -f unprivileged installed_release accepted_keys verify_release version_newer host_floor installed_is_newer
     cat <<'PROVISION'
 
 REPO_API="https://api.github.com/repos/lejeanf/cuemix-web"
@@ -623,7 +541,6 @@ fi
 build_from_source() {
   warn "building from main inside the container: slow, needs several GB and network access"
   apt-get install -y -qq --no-install-recommends build-essential pkg-config make xz-utils
-  # Official rustup-init, downloaded to a file and checked against its published sha256.
   local rustup_base="https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu"
   curl -fsSL -o "${WORK}/rustup-init" "${rustup_base}/rustup-init"
   curl -fsSL -o "${WORK}/rustup-init.sha256" "${rustup_base}/rustup-init.sha256"
@@ -633,7 +550,6 @@ build_from_source() {
   sh "${WORK}/rustup-init" -y --profile minimal --default-toolchain stable
   export PATH="/root/.cargo/bin:${PATH}"
 
-  # Node.js 22 from the official tarball, verified against SHASUMS256.txt.
   local node_index="https://nodejs.org/dist/latest-v22.x"
   local sums node_file
   sums="$(curl -fsSL "${node_index}/SHASUMS256.txt")"
@@ -653,22 +569,18 @@ build_from_source() {
   log "built and installed ${BIN} from main"
 }
 
-# Source build only when the repository has no release yet (HTTP 404). Any other failure
-# (rate limit, network, server error) stops here: never install unsigned code from main
-# because the lookup happened to fail.
-TAG=""
-status="$(curl -sSL -o "${WORK}/latest.json" -w '%{http_code}' -H 'Accept: application/vnd.github+json' \
-  "${REPO_API}/releases/latest" 2>/dev/null)" || status="000"
-case "${status}" in
-  200)
-    TAG="$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "${WORK}/latest.json" | head -n 1 || true)"
-    [[ -n "${TAG}" ]] || die "could not read the latest release tag from ${REPO_API}"
-    ;;
-  404) ;;
-  *) die "release lookup failed (HTTP ${status}: rate limit or network?); not building unsigned code from main. Try again later." ;;
-esac
-
-if [[ -n "${TAG}" ]]; then
+install_release() {
+  local status="" TAG="" asset="" base="" installed="" floor=""
+  status="$(curl -sSL -o "${WORK}/latest.json" -w '%{http_code}' -H 'Accept: application/vnd.github+json' \
+    "${REPO_API}/releases/latest" 2>/dev/null)" || status="000"
+  case "${status}" in
+    200)
+      TAG="$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "${WORK}/latest.json" | head -n 1 || true)"
+      [[ -n "${TAG}" ]] || die "could not read the latest release tag from ${REPO_API}"
+      ;;
+    404) die "no release is published yet; re-run with --from-source to build unsigned code from main" ;;
+    *) die "release lookup failed (HTTP ${status}: rate limit or network?). Try again later." ;;
+  esac
   asset="cuemix-web-${TAG}-${ARCH_TARGET}.tar.gz"
   base="${RELEASE_BASE}/${TAG}"
   log "downloading release ${TAG} (${ARCH_TARGET})"
@@ -676,15 +588,32 @@ if [[ -n "${TAG}" ]]; then
   curl -fsSL -o "${WORK}/${asset}.sha256" "${base}/${asset}.sha256"
   curl -fsSL -o "${WORK}/${asset}.minisig" "${base}/${asset}.minisig"
   [[ -n "${PUBKEY}" ]] || die "no release signing key was passed in"
+  installed="$(installed_release "${BIN}" /etc/systemd/system/cuemix-web.service)"
   verify_release "${WORK}/${asset}" "${asset}" "${PUBKEY}" \
     || die "signature check failed for ${asset}: not signed under this name by the cuemix-web release key"
+  floor="$(host_floor "${CUEMIX_MIN_VERSION:?}" /var/lib/cuemix-update/floor)"
+  if version_newer "${floor}" "${TAG}"; then
+    die "${TAG} is older than v${floor}, the oldest release with every security and serious bug fix; nothing was installed"
+  fi
+  if installed_is_newer "${installed}" "${TAG}"; then
+    local present=""
+    present="$(installed_release "${BIN}" "")"
+    if [[ "${present}" == none || "${present}" == unreadable ]] || installed_is_newer "${installed}" "${present}"; then
+      die "the running cuemix-web ${installed} is newer than the latest release ${TAG} and than ${BIN} (${present}); not downgrading"
+    fi
+    warn "installed cuemix-web ${installed} is newer than the latest release ${TAG}; keeping it"
+    return 0
+  fi
   (cd "${WORK}" && sha256sum -c "${asset}.sha256")
   tar -xzf "${WORK}/${asset}" -C "${WORK}"
   install -m 0755 "${WORK}/cuemix-web" "${BIN}"
   log "installed ${BIN} (${TAG})"
-else
-  log "the repository has no release yet; falling back to a source build"
+}
+
+if [[ "${CUEMIX_FROM_SOURCE:-0}" == 1 ]]; then
   build_from_source
+else
+  install_release
 fi
 
 install -d -m 0755 "${CONF_DIR}"
@@ -720,13 +649,11 @@ provision_container() {
   run pct push "${CTID}" "${CONFIG_EXAMPLE}" /root/cuemix-config.example.toml --perms 0644
   run pct push "${CTID}" "${UNIT_FILE}" /root/cuemix-web.service --perms 0644
   run pct push "${CTID}" "${UPDATE_SCRIPT}" /usr/local/sbin/cuemix-update --perms 0755
-  run pct exec "${CTID}" -- env CUEMIX_MOTU_IFACE=eth1 CUEMIX_MINISIGN_PUBKEY="$(release_pubkey)" bash /root/cuemix-provision.sh
+  run pct exec "${CTID}" -- env CUEMIX_MOTU_IFACE=eth1 CUEMIX_FROM_SOURCE="${FROM_SOURCE}" CUEMIX_MIN_VERSION="$(tr -d '[:space:]' <"${SCRIPT_DIR}/min-version")" CUEMIX_MINISIGN_PUBKEY="$(release_pubkey)" bash /root/cuemix-provision.sh
   run pct exec "${CTID}" -- rm -f /root/cuemix-provision.sh
   push_update_units "${CTID}"
 }
 
-# push_update_units CTID : install the hourly release check (timer), the
-# web-requested check and install (path units) in the container, and run a first check.
 push_update_units() {
   local ctid="$1" u
   for u in "${UPDATE_UNITS[@]}"; do
@@ -738,10 +665,6 @@ push_update_units() {
   run pct exec "${ctid}" -- systemctl start --no-block cuemix-update-check.service || log_warn "first update check could not start"
 }
 
-# refresh_host_motu_link CTID : --update path for the host side. Rewrites the
-# helper, udev rule and bridge config (post-up hook) for the bridge the
-# container's eth1 uses, then attaches a present MOTU. No network reload: the
-# post-up hook is read from the file on the next reload or boot.
 refresh_host_motu_link() {
   local ctid="$1"
   log_step "MOTU bridge link (host)"
@@ -767,9 +690,6 @@ refresh_host_motu_link() {
   run "${HOST_HELPER}" --all
 }
 
-# update_container : re-push the current cuemix-update.sh into the container
-# and run it there, and refresh the host MOTU link files. Leaves bridges and
-# the container config alone.
 update_container() {
   log_step "Update cuemix-web in the container"
   command -v pct >/dev/null 2>&1 || die "pct not found: this is not a Proxmox VE host"
@@ -795,13 +715,10 @@ update_container() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     dry_args+=(--dry-run)
   fi
-  # cuemix-update checks release signatures with minisign (since 0.7.2).
   run pct exec "${ctid}" -- sh -c 'command -v minisign >/dev/null 2>&1 || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends minisign; }' \
     || die "could not install minisign in container ${ctid}; cuemix-update needs it to check release signatures"
   run pct push "${ctid}" "${UPDATE_SCRIPT}" /usr/local/sbin/cuemix-update --perms 0755
   push_update_units "${ctid}"
-  # --wait-lock: an install started from the web UI (or the daily check) may still be
-  # running; wait for it (up to 60 s) instead of failing after the units were refreshed.
   run pct exec "${ctid}" -- /usr/local/sbin/cuemix-update --wait-lock "${dry_args[@]}" "${UPDATE_ARGS[@]}"
   log_info "Update later with: ./deploy/proxmox-setup.sh --update  (or: pct exec ${ctid} -- cuemix-update)"
 }
@@ -829,9 +746,6 @@ NOTE
   log_info "Update later with: ./deploy/proxmox-setup.sh --update  (or: pct exec ${CTID} -- cuemix-update)"
 }
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 main() {
   parse_args "$@"
   require_root

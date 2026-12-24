@@ -1,0 +1,5 @@
+#!/bin/sh
+sed -n 's/^iface \([^ ]*\) .*/\1/p' /etc/network/interfaces.d/*.cfg | while read -r br; do
+  ip link show "$br" >/dev/null 2>&1 || ip link add "$br" type bridge
+  ip link set "$br" up
+done

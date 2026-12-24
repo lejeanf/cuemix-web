@@ -1,0 +1,2 @@
+#!/bin/sh
+printf 'Name Type Status\nlocal-lvm lvmthin active\n'

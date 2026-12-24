@@ -47,6 +47,8 @@ use crate::state::{
     Command, DeviceInfo, Labels, MotuState, Param, Preset, ServerEvent, SessionInfo, Topology,
 };
 
+#[cfg(test)]
+mod card_tests;
 mod osc;
 mod sequence;
 
@@ -383,7 +385,6 @@ pub async fn start(cfg: EngineConfig) -> (EngineHandle, DeviceLink, JoinHandle<(
     start_with(cfg, Arc::new(plug::HttpPlug)).await
 }
 
-/// [`start`] with another way to reach the speaker plug (tests use a fake).
 pub async fn start_with(
     cfg: EngineConfig,
     transport: Arc<dyn PlugTransport>,
@@ -395,7 +396,6 @@ pub async fn start_with(
 
     let labels = match presets::load_labels(&cfg.labels_file).await {
         Ok(mut l) => {
-            // Keys outside the mixer's inputs can never be shown: dropped like invalid entries.
             l.channels.retain(|ch, _| *ch < cfg.topology.mixer_inputs);
             l
         }
@@ -425,7 +425,10 @@ pub async fn start_with(
 
     let mut engine = Engine {
         state: MotuState::new(cfg.topology),
-        session: SessionInfo::default(),
+        session: SessionInfo {
+            writable: props::writable_names(),
+            ..SessionInfo::default()
+        },
         active: None,
         labels,
         patch: Vec::new(),
@@ -454,7 +457,6 @@ pub async fn start_with(
         to_device: dev_cmd_tx,
         _device_keepalive: dev_ev_tx.clone(),
     };
-    // What a new client gets first is the baseline: only changes are broadcast after it.
     engine.remember_baseline_events();
     let task = tokio::spawn(engine.run(req_rx, dev_ev_rx, internal_rx));
     let handle = EngineHandle {
@@ -676,21 +678,21 @@ impl Engine {
         }
     }
 
-    /// Recompute `● Modifié`; broadcast `Session` only when it flips.
+    fn unwritable(&self, param: &Param) -> bool {
+        self.session.device.is_some() && !props::is_mapped(param)
+    }
+
     fn refresh_modified(&mut self, origin: Origin) {
         let modified = self
             .active
             .as_ref()
-            .is_some_and(|p| p.is_modified(&self.state));
+            .is_some_and(|p| p.is_modified(&self.state, |p| self.unwritable(p)));
         if modified != self.session.modified {
             self.session.modified = modified;
             self.emit_session(origin);
         }
     }
 
-    /// Recalls a preset: validates it, sends what differs to the device and
-    /// makes it active.
-    /// The preset list with the Simple view's hidden ones (only those still present).
     fn presets_event(&self) -> ServerEvent {
         ServerEvent::Presets {
             names: self.preset_names.clone(),
@@ -785,7 +787,6 @@ impl Engine {
             );
             return;
         }
-        // Untrusted file: validate shape and clamp every value.
         let mut next = match preset.state.clone().normalized() {
             Ok(s) => s,
             Err(e) => {
@@ -793,11 +794,8 @@ impl Engine {
                 return;
             }
         };
-        // Trims and +48V are never recalled (maintainer ruling).
         next.keep_excluded_from(&self.state);
-        // With an identified device the live state mirrors the
-        // hardware (read back on connect): send only what differs.
-        // Otherwise (demo, not yet synced) send every mapped param.
+        next.take_from(&self.state, |p| self.unwritable(p));
         let params = if self.session.device.is_some() {
             self.state.diff(&next)
         } else {
@@ -815,8 +813,6 @@ impl Engine {
         self.emit(origin, Target::All, self.snapshot());
     }
 
-    /// Imports a preset file sent by a client (same format as the files in
-    /// the presets directory): checks it, stores it under `name`, recalls it.
     async fn import(&mut self, origin: Origin, name: &str, text: &str) {
         if let Err(e) = self.room_for(name) {
             return self.reply_error(origin, e);
@@ -857,6 +853,12 @@ impl Engine {
             Command::RefreshSpeakerPlug => self.refresh_plug(None),
             Command::SetOscSettings { settings } => self.on_set_osc_settings(origin, settings),
             Command::Set(param) => {
+                if self.unwritable(&param) {
+                    return self.reply_error(
+                        origin,
+                        "this setting cannot be written to the MOTU yet".to_owned(),
+                    );
+                }
                 let result =
                     crate::state::check_writable(&param).and_then(|()| self.state.apply(&param));
                 if result.is_ok() {
@@ -935,6 +937,8 @@ impl Engine {
                     );
                     self.state = MotuState::new(info.topology);
                 }
+                self.state
+                    .take_from(&MotuState::new(info.topology), |p| !props::is_mapped(p));
                 if self.session.device.as_ref() != Some(&info) {
                     self.session.device = Some(info);
                     self.emit_session(origin);
@@ -1039,9 +1043,9 @@ fn volume_channel(param: &Param) -> Option<PowerChannel> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presets::test_dir;
+    use crate::test_tmp::{test_dir, TestDir};
 
-    async fn setup(tag: &str) -> (EngineHandle, DeviceLink, PathBuf) {
+    async fn setup(tag: &str) -> (EngineHandle, DeviceLink, TestDir) {
         let dir = test_dir("engine", tag);
         let cfg = EngineConfig::for_dir(Topology::default(), &dir);
         let (h, l, _task) = start(cfg).await;
@@ -1057,7 +1061,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_broadcasts_and_forwards() {
-        let (h, mut link, dir) = setup("set").await;
+        let (h, mut link, _dir) = setup("set").await;
         let mut rx = h.subscribe();
         let o = Origin::Web(1);
         h.command(
@@ -1107,7 +1111,6 @@ mod tests {
             Some(Param::MainVol { db: -6.0 }),
             "mapped params are forwarded with their effective value"
         );
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1157,7 +1160,6 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(next(&mut rx).await.event, ServerEvent::Session(_)));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1210,7 +1212,6 @@ mod tests {
         let env = next(&mut rx).await;
         assert!(matches!(env.event, ServerEvent::Error { .. }));
         assert!(env.is_for(o) && !env.is_for(Origin::Web(4)));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1312,12 +1313,11 @@ mod tests {
             next(&mut rx).await.event,
             ServerEvent::Error { .. }
         ));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn errors_go_only_to_origin() {
-        let (h, _link, dir) = setup("err").await;
+        let (h, _link, _dir) = setup("err").await;
         let mut rx = h.subscribe();
         let o = Origin::Web(7);
         h.command(o, Command::Set(Param::Phantom { ch: 99, on: true }))
@@ -1327,12 +1327,11 @@ mod tests {
         assert!(matches!(env.event, ServerEvent::Error { .. }));
         assert!(env.is_for(o));
         assert!(!env.is_for(Origin::Web(8)));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn preset_cycle_and_modified_flag() {
-        let (h, mut link, dir) = setup("preset").await;
+        let (h, mut link, _dir) = setup("preset").await;
         let mut rx = h.subscribe();
         let o = Origin::System;
         h.command(
@@ -1405,12 +1404,11 @@ mod tests {
         assert!(sent.iter().all(props::is_mapped));
         // No device identified (demo): the whole mapped state is sent.
         assert!(sent.iter().any(|p| matches!(p, Param::MixVol { .. })));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn recall_with_an_identified_device_sends_only_the_difference() {
-        let (h, mut link, dir) = setup("recall-diff").await;
+        let (h, mut link, _dir) = setup("recall-diff").await;
         let mut rx = h.subscribe();
         let o = Origin::System;
         link.events
@@ -1455,12 +1453,11 @@ mod tests {
             sent.push(p);
         }
         assert_eq!(sent, vec![Param::Mono { on: false }]);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn identified_device_reshapes_state_and_reaches_the_session() {
-        let (h, link, dir) = setup("ident").await;
+        let (h, link, _dir) = setup("ident").await;
         let mut rx = h.subscribe();
         let topology = Topology {
             mixes: 2,
@@ -1502,12 +1499,11 @@ mod tests {
             panic!("session")
         };
         assert_eq!(session.device, None);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn hardware_sync_and_changes_are_not_echoed_to_device() {
-        let (h, mut link, dir) = setup("hw").await;
+        let (h, mut link, _dir) = setup("hw").await;
         let mut rx = h.subscribe();
         h.command(Origin::System, Command::Set(Param::Dim { on: true }))
             .await
@@ -1556,12 +1552,11 @@ mod tests {
         let init = h.initial_events().await.unwrap();
         // Snapshot, labels, presets, power, speaker plug, OSC settings.
         assert_eq!(init.len(), 6);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn patch_is_broadcast_once_replayed_and_cleared_in_demo() {
-        let (h, link, dir) = setup("patch").await;
+        let (h, link, _dir) = setup("patch").await;
         let mut rx = h.subscribe();
         let table = vec![46, 47, 78, 79];
         link.events
@@ -1620,7 +1615,6 @@ mod tests {
                 sources: Vec::new()
             }
         );
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1661,6 +1655,44 @@ mod tests {
             next(&mut rx).await.event,
             ServerEvent::Error { .. }
         ));
-        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn deleting_a_hidden_preset_rewrites_the_saved_simple_view_list() {
+        let (h, _link, dir) = setup("delhidden").await;
+        let mut rx = h.subscribe();
+        let o = Origin::Web(3);
+        async fn presets_ev(rx: &mut broadcast::Receiver<Envelope>) {
+            while !matches!(next(rx).await.event, ServerEvent::Presets { .. }) {}
+        }
+        for n in ["A", "B", "C"] {
+            h.command(o, Command::SavePreset { name: n.into() })
+                .await
+                .unwrap();
+            presets_ev(&mut rx).await;
+        }
+        for n in ["A", "B"] {
+            h.command(
+                o,
+                Command::SetPresetInSimple {
+                    name: n.into(),
+                    show: false,
+                },
+            )
+            .await
+            .unwrap();
+            presets_ev(&mut rx).await;
+        }
+        let store = crate::presets::PresetStore::new(dir.join("presets"));
+        h.command(o, Command::DeletePreset { name: "A".into() })
+            .await
+            .unwrap();
+        presets_ev(&mut rx).await;
+        assert_eq!(store.load_hidden().await.unwrap(), vec!["B"]);
+        h.command(o, Command::DeletePreset { name: "B".into() })
+            .await
+            .unwrap();
+        presets_ev(&mut rx).await;
+        assert!(store.load_hidden().await.unwrap().is_empty());
     }
 }

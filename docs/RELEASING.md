@@ -34,8 +34,9 @@ release be published.
    then stops at **Sign release files** and waits for the `release` environment approval
    (GitHub sends the reviewer a notification). Open the run under **Actions → Release**,
    check the tag and the build, and click **Review deployments → Approve**. The files are
-   then signed, checked against `deploy/minisign.pub`, and published. The Docker image is
-   pushed without waiting for the approval.
+   then signed, checked against `deploy/minisign.pub`, and published. The Docker image job
+   runs after the release is published and sits behind the same environment, so GitHub asks
+   for a second approval before it is pushed.
 
    A version containing `-` (for example `1.0.0-rc.1`) is published as a **pre-release**
    and does not move the Docker `latest` tag.
@@ -58,6 +59,8 @@ maintainer: the approval in step 3 is the single manual validation.
 | `ci.yml` release-tag job (push to `main` changing `Cargo.toml`, after *CI passed*) | the same checks; does nothing if `vX.Y.Z` already exists; refuses a version older than the newest `v*` tag |
 | CI on every PR (`ci.yml`) | `scripts/check-release-keys.sh`: `deploy/minisign.pub` equals `MINISIGN_PUBKEY` in `deploy/cuemix-update.sh`, its key ID matches its key, no second key is left (`minisign-next.pub`, `MINISIGN_PUBKEY_NEXT`), and `accepted_keys` is the same in the updater and `deploy/lib/common.sh` |
 | CI on every PR (`ci.yml`) | `tests/release-keys/run.sh`: only the release key, under the exact file name, installs, in the updater and both setup scripts; the floor and its tag-bound `min-version`; `--mutants` breaks each rule and must see a check fail |
+| CI on every PR (`ci.yml`) | `tests/packaging/run.sh`: Docker, `.deb`, `linux-setup.sh` and `proxmox-setup.sh` each install, save a preset, restart and read it back; `--mutants` breaks each install and must see the named check fail |
+| CI on every PR (`ci.yml`) | `tests/packaging/workflows.py`: the Docker push needs `sign` and `publish` and the `release` environment; `sign` keeps that environment; the tag job needs *CI passed*, which needs every job, security scans included |
 | `release.yml` preflight | the same checks plus tag = version; refuses a tag that already has a GitHub Release |
 | `release.yml` sign | every signature verifies against `deploy/minisign.pub` with the trusted comment `cuemix-web <file name>` |
 | `release.yml` publish | refuses again if a release with that tag appeared while the run waited for approval |
@@ -89,7 +92,7 @@ version can never point at other code.
 ## Release keys
 
 `deploy/minisign.pub` (`0C1985ECA5045AF1`) signs every release from 1.0.0 on, and the
-updaters and setup scripts accept no other key (README, *Releases (maintainers)*). The 0.x
+updaters and setup scripts accept no other key (README, *Releases*). The 0.x
 releases were signed by an earlier key; from 1.x, the only way back to 0.x is the local
 `cuemix-update --rollback`.
 
@@ -97,8 +100,13 @@ releases were signed by an earlier key; from 1.x, the only way back to 0.x is th
 - The `sign` job signs `min-version` with the tag in its trusted comment
   (`cuemix-web min-version vX.Y.Z`) and checks every signature before anything is published.
 - An update never replaces `/usr/local/sbin/cuemix-update`. A host needs the updater of 0.10.1
-  or later to install 1.0.0, and the updater of 1.0.0 for the 1.0.0 floor; README, *Updating*,
-  has the command per host.
+  or later to install 1.x releases. The floor is 1.0.1: built into the updater of 1.0.1, read
+  from the signed `min-version` by the updater of 1.0.0, unknown to older ones; README,
+  *Updating*, has the refresh command per host.
+- `tests/packaging/run.sh` needs Docker, `cargo-deb` and a static x86_64 musl binary in
+  `PACKAGE_BINARY`. `linux-setup.sh`, `proxmox-setup.sh` and the `.deb` run in a privileged
+  Debian 12 container with systemd; `pct`, `pveam`, `pvesm`, `pveversion` and `ifreload` are
+  stand-ins, so the Proxmox container itself is that same machine.
 - `tests/release-keys/run.sh` needs Docker. It runs the real scripts in throwaway containers
   against a fake GitHub (a local certificate and host name) with keys made for the run, so
   `cuemix-update` has no setting that changes its addresses or keys.
@@ -115,6 +123,10 @@ releases were signed by an earlier key; from 1.x, the only way back to 0.x is th
 
 ## One-time setup
 
-See the README, section *Releases (maintainers)*: the minisign key pair, the
-`release` environment (required reviewer, deployments limited to tags `v*`) and its two
-secrets. The workflow needs no other repository setting.
+The `main` branch ruleset requires the status check **CI passed**, which covers every CI job.
+
+1. Generate the key pair on your own machine, with a password: `minisign -G -p minisign.pub -s cuemix-release.key` (Debian 12 or Ubuntu 23.04 and newer: `apt install minisign`). Keep `cuemix-release.key` and its password offline as a backup.
+2. Commit `minisign.pub` as `deploy/minisign.pub` and put its second line in `MINISIGN_PUBKEY` in `deploy/cuemix-update.sh`. CI checks that both hold the same key (`scripts/check-release-keys.sh`).
+3. In GitHub: **Settings → Environments → New environment** `release`, add yourself as **required reviewer**, limit deployments to tags `v*`, and add two environment secrets: `MINISIGN_SECRET_KEY` (the whole content of `cuemix-release.key`) and `MINISIGN_PASSWORD`.
+
+The workflow needs no other repository setting. Changing the key needs a hand-over release, signed with the current key, whose updater also trusts the new one; every host then refreshes its updater (see [Updating](#updating)), since an installed updater only trusts the key it was installed with. A host rolled back to 0.x (`--rollback`, or a failed update) keeps its updater and installs 1.x releases again.

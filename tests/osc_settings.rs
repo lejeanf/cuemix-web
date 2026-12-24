@@ -2,7 +2,8 @@
 //! UDP on loopback.
 
 mod support;
-use support::osc::{bare, collect, msg, send, sock, tmp};
+use support::osc::{bare, collect, msg, send, sock};
+use support::tmp::{test_dir, TestDir};
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -17,7 +18,7 @@ use tokio::sync::broadcast;
 struct Rig {
     engine: EngineHandle,
     listen: SocketAddr,
-    dir: std::path::PathBuf,
+    dir: TestDir,
     _trigger: engine::ShutdownTrigger,
     _link: engine::DeviceLink,
 }
@@ -35,7 +36,7 @@ fn lo(port: u16) -> SocketAddr {
 }
 
 async fn rig(tag: &str, targets: Vec<SocketAddr>) -> Rig {
-    let dir = tmp("oscset", tag);
+    let dir = test_dir("oscset", tag);
     let listen = lo(free_port());
     let mut cfg = EngineConfig::for_dir(Topology::default(), &dir);
     cfg.osc = OscSettings {
@@ -242,7 +243,7 @@ async fn e_fence_and_syntax_refuse_without_touching_anything() {
 async fn f_same_port_on_another_address_rebinds() {
     // Wildcard to loopback on the same port: refused by the system while the old socket is open.
     let port = free_port();
-    let dir = tmp("oscset", "f");
+    let dir = test_dir("oscset", "f");
     let wild = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     let mut cfg = EngineConfig::for_dir(Topology::default(), &dir);
     cfg.osc = settings_of(wild, &[]);
@@ -314,7 +315,7 @@ async fn h_failures_are_reported_in_the_state_and_cleared_by_the_next_success() 
 
 #[tokio::test]
 async fn i_listening_is_false_once_the_bridge_task_has_stopped() {
-    let dir = tmp("oscset", "i");
+    let dir = test_dir("oscset", "i");
     let listen = lo(free_port());
     let mut cfg = EngineConfig::for_dir(Topology::default(), &dir);
     cfg.osc = settings_of(listen, &[]);
@@ -342,7 +343,7 @@ async fn i_listening_is_false_once_the_bridge_task_has_stopped() {
 async fn j_unresolved_targets_are_retried_and_get_a_dump_once_they_resolve() {
     let target = sock().await;
     let port = target.local_addr().unwrap().port();
-    let dir = tmp("oscset", "j");
+    let dir = test_dir("oscset", "j");
     let listen = lo(free_port());
     let mut cfg = EngineConfig::for_dir(Topology::default(), &dir);
     // As after a boot where the name did not resolve yet: saved settings kept, error shown,

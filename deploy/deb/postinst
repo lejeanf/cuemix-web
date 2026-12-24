@@ -1,0 +1,27 @@
+#!/bin/sh
+set -e
+
+[ "$1" = configure ] || exit 0
+
+if ! id -u cuemix >/dev/null 2>&1; then
+  useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin cuemix
+fi
+install -d -m 0755 /etc/cuemix-web
+install -d -m 0750 -o cuemix -g cuemix /var/lib/cuemix-web
+rm -rf --one-file-system -- /var/lib/cuemix-web/update-status.json /var/lib/cuemix-web/update-result \
+  /var/lib/cuemix-web/update-request /var/lib/cuemix-web/update-check-request
+
+if [ ! -e /etc/cuemix-web/config.toml ]; then
+  generated="$(mktemp)"
+  sed 's|^motu_interface = .*|motu_interface = ""|' /etc/cuemix-web/config.example.toml >"$generated"
+  install -m 0640 -o root -g cuemix "$generated" /etc/cuemix-web/config.toml
+  rm -f "$generated"
+fi
+
+systemctl enable cuemix-web.service
+if [ -d /run/systemd/system ]; then
+  udevadm control --reload-rules || true
+  udevadm trigger --subsystem-match=net --action=add || true
+  systemctl daemon-reload
+  systemctl restart cuemix-web.service
+fi

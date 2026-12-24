@@ -1011,16 +1011,15 @@ pub enum NoticeLevel {
     Warning,
 }
 
-/// Top-bar data: active preset and whether the live state diverges from it.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub active_preset: Option<String>,
     pub modified: bool,
     pub connection: ConnectionStatus,
-    /// What the connected device reported about itself; `None` in demo mode
-    /// or before the first sync.
     #[serde(default)]
     pub device: Option<DeviceInfo>,
+    #[serde(default)]
+    pub writable: Vec<String>,
 }
 
 /// Identity and layout of the connected device, read from its state dump on
@@ -1171,7 +1170,14 @@ impl MotuState {
         Ok(self)
     }
 
-    /// Copy the recall-excluded fields (trims, +48V) from `live` into `self`.
+    pub fn take_from(&mut self, source: &MotuState, take: impl Fn(&Param) -> bool) {
+        for (mine, theirs) in self.all_params().iter().zip(source.all_params()) {
+            if take(mine) {
+                let _ = self.apply(&theirs);
+            }
+        }
+    }
+
     pub fn keep_excluded_from(&mut self, live: &MotuState) {
         self.main.db = live.main.db;
         self.control_room.phones_db = live.control_room.phones_db;
@@ -1735,11 +1741,10 @@ pub struct Preset {
 pub const PRESET_SCHEMA_VERSION: u32 = 2;
 
 impl Preset {
-    /// `● Modifié` indicator: live state diverges from this snapshot, ignoring
-    /// the fields a recall never restores (trims, +48V).
-    pub fn is_modified(&self, live: &MotuState) -> bool {
+    pub fn is_modified(&self, live: &MotuState, ignored: impl Fn(&Param) -> bool) -> bool {
         let mut expected = self.state.clone();
         expected.keep_excluded_from(live);
+        expected.take_from(live, ignored);
         &expected != live
     }
 }
@@ -1899,9 +1904,9 @@ mod tests {
             name: "default".into(),
             state: live.clone(),
         };
-        assert!(!preset.is_modified(&live));
+        assert!(!preset.is_modified(&live, |_| false));
         let _ = live.apply(&Param::Dim { on: true });
-        assert!(preset.is_modified(&live));
+        assert!(preset.is_modified(&live, |_| false));
     }
 }
 
@@ -2046,6 +2051,105 @@ mod recall_tests {
     }
 
     #[test]
+    fn non_finite_numbers_are_refused_and_leave_the_state_alone() {
+        let state = MotuState::default();
+        let bad = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+        let mut refused = std::collections::BTreeSet::new();
+        for p in state.all_params() {
+            let mut shape = serde_json::to_value(p).unwrap();
+            let numbers: Vec<String> = shape
+                .as_object_mut()
+                .unwrap()
+                .keys()
+                .filter(|k| {
+                    ["gain", "value", "db", "hz", "octaves", "ms", "ratio"].contains(&k.as_str())
+                })
+                .cloned()
+                .collect();
+            for field in numbers {
+                for v in bad {
+                    let mut s = state.clone();
+                    let got = s.apply(&with_number(&p, &field, v));
+                    assert!(
+                        matches!(
+                            got,
+                            Err(StateError::NonFinite(_) | StateError::Index { .. })
+                        ),
+                        "{p:?} {field}={v}: {got:?}"
+                    );
+                    assert_eq!(s, state, "{p:?} {field}={v}");
+                    if matches!(got, Err(StateError::NonFinite(_))) {
+                        refused.insert(shape_name(&p));
+                    }
+                }
+            }
+        }
+        assert_eq!(refused.len(), 24, "{refused:?}");
+    }
+
+    fn with_number(p: &Param, field: &str, v: f64) -> Param {
+        let mut p = *p;
+        match (&mut p, field) {
+            (Param::MixVol { gain, .. } | Param::CompMakeup { gain, .. }, "gain") => *gain = v,
+            (
+                Param::MixPan { value, .. }
+                | Param::ReverbDecay { value, .. }
+                | Param::ReverbDamping { value, .. }
+                | Param::ReverbWidth { value, .. },
+                "value",
+            ) => *value = v,
+            (
+                Param::MainVol { db, .. }
+                | Param::PreampGain { db, .. }
+                | Param::PhonesVol { db, .. }
+                | Param::OutputTrim { db, .. }
+                | Param::InputEqGain { db, .. }
+                | Param::OutputEqGain { db, .. }
+                | Param::GateThreshold { db, .. }
+                | Param::CompThreshold { db, .. },
+                "db",
+            ) => *db = v,
+            (Param::InputEqFreq { hz, .. } | Param::OutputEqFreq { hz, .. }, "hz") => *hz = v,
+            (Param::InputEqBw { octaves, .. } | Param::OutputEqBw { octaves, .. }, "octaves") => {
+                *octaves = v
+            }
+            (
+                Param::GateAttack { ms, .. }
+                | Param::GateRelease { ms, .. }
+                | Param::CompAttack { ms, .. }
+                | Param::CompRelease { ms, .. }
+                | Param::ReverbPredelay { ms, .. },
+                "ms",
+            ) => *ms = v,
+            (Param::CompRatio { ratio, .. }, "ratio") => *ratio = v,
+            _ => panic!("{p:?} has no number called {field}"),
+        }
+        p
+    }
+
+    fn shape_name(p: &Param) -> String {
+        serde_json::to_value(p).unwrap()["param"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_return_level_must_be_a_real_level() {
+        let cmd = |db| {
+            Command::SetReturnLevel {
+                channel: crate::power::PowerChannel::Main,
+                db,
+            }
+            .validate()
+        };
+        for db in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.1, -100.1] {
+            assert!(cmd(db).is_err(), "{db}");
+        }
+        assert!(cmd(0.0).is_ok() && cmd(TRIM_MIN_DB).is_ok());
+    }
+
+    #[test]
     fn normalized_clamps_and_rejects_bad_shapes() {
         let mut s = MotuState::default();
         s.main.db = 30.0; // impossible on hardware
@@ -2075,11 +2179,11 @@ mod recall_tests {
             state: MotuState::default(),
         };
         assert!(
-            !preset.is_modified(&live),
+            !preset.is_modified(&live, |_| false),
             "trims/48V never count as modified"
         );
         let _ = live.apply(&Param::Mono { on: true });
-        assert!(preset.is_modified(&live));
+        assert!(preset.is_modified(&live, |_| false));
 
         let mut next = preset.state.clone();
         next.keep_excluded_from(&live);

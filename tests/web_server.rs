@@ -1,7 +1,10 @@
 //! Integration tests for the Axum server (`/ws`, `/api/health`, embedded UI).
 
+mod support;
+
 use std::net::SocketAddr;
 use std::time::Duration;
+use support::tmp::{test_dir, TestDir};
 
 use cuemix_web::engine::{self, shutdown_channel, DeviceLink, EngineConfig, ShutdownTrigger};
 use cuemix_web::state::Topology;
@@ -19,15 +22,9 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct Harness {
     addr: SocketAddr,
-    dir: std::path::PathBuf,
+    _dir: TestDir,
     _link: DeviceLink,
     _trigger: ShutdownTrigger,
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
 }
 
 async fn harness(tag: &str) -> Result<Harness, Box<dyn std::error::Error>> {
@@ -39,10 +36,7 @@ async fn harness_with(
     tag: &str,
     admin_token: Option<cuemix_web::web::admin::AdminToken>,
 ) -> Result<Harness, Box<dyn std::error::Error>> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("cuemix-web-{tag}-{}-{nanos}", std::process::id()));
+    let dir = test_dir("web", tag);
     let (handle, link, _task) =
         engine::start(EngineConfig::for_dir(Topology::default(), &dir)).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -65,7 +59,7 @@ async fn harness_with(
     ));
     Ok(Harness {
         addr,
-        dir,
+        _dir: dir,
         _link: link,
         _trigger: trigger,
     })
@@ -1128,5 +1122,151 @@ async fn admin_token_off_changes_nothing() -> Result<(), Box<dyn std::error::Err
     )
     .await?;
     assert_ne!(r.status, 401);
+    Ok(())
+}
+
+async fn closed_within(s: &mut TcpStream, limit: Duration) -> bool {
+    let mut buf = [0u8; 4096];
+    tokio::time::timeout(limit, async {
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn stalled_request_bodies_are_dropped_and_monitor_can_still_be_switched_off(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = harness("slow-body").await?;
+    let head = "POST /api/v1/command HTTP/1.1\r\nHost: localhost\r\n\
+                Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{";
+    let mut stalled = Vec::new();
+    for _ in 0..256 {
+        let mut s = TcpStream::connect(h.addr).await?;
+        s.write_all(head.as_bytes()).await?;
+        stalled.push(s);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let off = r#"{"cmd":"power","channel":"main","on":false}"#;
+    assert!(post(&h, off, &[]).await.is_err(), "every slot is taken");
+    for (i, s) in stalled.iter_mut().enumerate() {
+        assert!(
+            closed_within(s, Duration::from_secs(25)).await,
+            "stalled connection {i} is still open"
+        );
+    }
+    let (status, v) = post(&h, off, &[]).await?;
+    assert_eq!((status, &v["ok"]), (200, &Value::Bool(true)), "{v}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_client_that_never_reads_its_responses_is_dropped(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const REQUESTS: usize = 40_000;
+    let h = harness("slow-read").await?;
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.set_recv_buffer_size(4096)?;
+    let (mut read, mut write) = socket.connect(h.addr).await?.into_split();
+    let writer = tokio::spawn(async move {
+        let all = "GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(REQUESTS);
+        let _ = write.write_all(all.as_bytes()).await;
+        write
+    });
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    let mut raw = Vec::new();
+    let drained = tokio::time::timeout(Duration::from_secs(30), read.read_to_end(&mut raw)).await;
+    assert!(drained.is_ok(), "the connection is still open");
+    let answered = raw.windows(12).filter(|w| w == b"HTTP/1.1 200").count();
+    assert!(
+        answered < REQUESTS,
+        "all {answered} responses were delivered"
+    );
+    writer.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_connection_is_dropped() -> Result<(), Box<dyn std::error::Error>> {
+    let h = harness("silent").await?;
+    let mut s = TcpStream::connect(h.addr).await?;
+    assert!(closed_within(&mut s, Duration::from_secs(20)).await);
+    Ok(())
+}
+
+async fn admin_harness(tag: &str) -> Result<Harness, Box<dyn std::error::Error>> {
+    use cuemix_web::web::admin::AdminToken;
+    harness_with(tag, AdminToken::parse(&"5a".repeat(32))).await
+}
+
+#[tokio::test]
+async fn an_unpaired_device_still_moves_faders_with_the_admin_token_on(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = admin_harness("admin-faders").await?;
+    let mut mover = connect(&h).await?;
+    drain_initial(&mut mover).await?;
+    let mut watcher = connect(&h).await?;
+    drain_initial(&mut watcher).await?;
+    mover
+        .send(Message::text(r#"{"cmd":"set","param":"main_vol","db":-9}"#))
+        .await?;
+    loop {
+        let ev = next_json(&mut watcher).await?;
+        if ev["event"] == "changed" {
+            assert_eq!(ev["params"][0]["param"], "main_vol", "{ev}");
+            assert_eq!(ev["params"][0]["db"].as_f64(), Some(-9.0), "{ev}");
+            return Ok(());
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_admin_command_is_refused_to_an_unpaired_websocket(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = admin_harness("admin-commands").await?;
+    let mut ws = connect(&h).await?;
+    drain_initial(&mut ws).await?;
+    for command in [
+        r#"{"cmd":"set_speaker_plug","settings":{"enabled":false,"kind":"custom","host":"","switch_id":0,"on_url":"","off_url":"","username":"","warmup_ms":0,"off_delay_ms":0,"timeout_ms":1000}}"#,
+        r#"{"cmd":"test_speaker_plug","on":true}"#,
+        r#"{"cmd":"set_osc_settings","settings":{"listen":"127.0.0.1:19999","targets":[]}}"#,
+    ] {
+        ws.send(Message::text(command)).await?;
+        let ev = next_json(&mut ws).await?;
+        assert_eq!(ev["event"], "error", "{command}: {ev}");
+        assert!(
+            ev["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not paired"),
+            "{command}: {ev}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_routes_refuse_a_foreign_origin() -> Result<(), Box<dyn std::error::Error>> {
+    let h = admin_harness("admin-origin").await?;
+    let foreign = ("Origin", "http://evil.example");
+    let json = ("Content-Type", "application/json");
+    let good = format!(r#"{{"token":"{}"}}"#, "5a".repeat(32));
+    for (method, path, body) in [
+        ("GET", "/api/admin", None),
+        ("POST", "/api/admin/pair", Some(good.as_str())),
+        ("POST", "/api/admin/unpair", None),
+    ] {
+        let r = http_request(h.addr, method, path, &[foreign, json], body).await?;
+        assert_eq!(r.status, 403, "{method} {path}");
+        assert!(r.header("set-cookie").is_none(), "{method} {path}");
+        let own = ("Origin", "http://mixer.example.com:8443");
+        let r = http_request(h.addr, method, path, &[own, json], body).await?;
+        assert_eq!(r.status, 200, "{method} {path} from an allowed origin");
+    }
     Ok(())
 }

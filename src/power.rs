@@ -397,6 +397,15 @@ mod tests {
     }
 
     #[test]
+    fn a_non_finite_remembered_level_fades_to_the_safe_level() {
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(plan_in(TRIM_MIN_DB, Some(v)).to, FADE_SAFE_DB, "{v}");
+            assert_eq!(return_level(Some(v)), FADE_SAFE_DB, "{v}");
+            assert!(!valid_remembered(v), "{v}");
+        }
+    }
+
+    #[test]
     fn off_threshold() {
         assert!(is_off(-100.0));
         assert!(is_off(-99.6));
@@ -506,7 +515,7 @@ mod tests {
 
     #[tokio::test]
     async fn remembered_levels_persist_and_are_sanitised() {
-        let dir = std::env::temp_dir().join(format!("cuemix-power-{}", std::process::id()));
+        let dir = crate::test_tmp::test_dir("power", "remembered");
         let path = dir.join("power.json");
         assert_eq!(load_remembered(&path).await.unwrap(), Remembered::default());
         let r = Remembered {

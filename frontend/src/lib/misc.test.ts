@@ -4,7 +4,7 @@ import { CLIP_POS, dbToMeterPos, levelToPos, stepMeter } from './meters';
 import { EQ_MODE, TRIM_MIN_DB, eqModeName, type EqBand, type Param } from './protocol';
 import { ParamSender, paramKey } from './sender';
 import { isValidLabelName, isValidPresetName } from './validate';
-import { isHwMapped, isHwReadOnly } from './hwmap';
+import { isHwReadOnly } from './hwmap';
 
 describe('ParamSender throttle', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -120,7 +120,6 @@ describe('EQ math', () => {
   it('the stored value is the bell Q', () => {
     const eq = flat();
     eq[1] = { ...eq[1], gain_db: 6, bw_oct: 4 };
-    // A narrow bell (Q 4) is ~0 dB one octave away; a wide one (Q 0.5) is not.
     expect(Math.abs(eqResponseDb(eq, 2000))).toBeLessThan(1);
     eq[1].bw_oct = 0.5;
     expect(eqResponseDb(eq, 2000)).toBeGreaterThan(3);
@@ -150,24 +149,12 @@ describe('meters', () => {
   });
 });
 
-describe('hardware mapping list', () => {
-  it('matches ARCHITECTURE §8', () => {
-    for (const p of ['preamp_gain', 'phase', 'pad', 'phantom', 'main_vol', 'phones_vol', 'output_trim', 'mono', 'talkback', 'mix_vol', 'mix_pan', 'mix_mute', 'mix_solo'] as const)
-      expect(isHwMapped(p)).toBe(true);
-    expect(isHwMapped('dim')).toBe(false);
-    expect(isHwReadOnly('mix_vol')).toBe(false);
-  });
-  it('input and output EQ are written to the MOTU', () => {
-    for (const p of ['input_eq_mode', 'input_eq_bypass', 'input_eq_freq', 'input_eq_gain', 'input_eq_bw', 'output_eq_mode', 'output_eq_bypass', 'output_eq_freq', 'output_eq_gain', 'output_eq_bw'] as const) {
-      expect(isHwMapped(p)).toBe(true);
-      expect(isHwReadOnly(p)).toBe(false);
-    }
-  });
-  it('dynamics, reverb and clock are read from the MOTU but not written yet', () => {
-    for (const p of ['comp_makeup', 'gate_bypass', 'reverb_decay', 'sample_rate', 'clock_source'] as const) {
-      expect(isHwMapped(p)).toBe(false);
+describe('read-only params', () => {
+  it('dynamics, reverb and clock are read from the MOTU', () => {
+    for (const p of ['comp_makeup', 'gate_bypass', 'reverb_decay', 'sample_rate', 'clock_source'] as const)
       expect(isHwReadOnly(p)).toBe(true);
-    }
+    for (const p of ['mix_vol', 'input_eq_gain', 'dim'] as const)
+      expect(isHwReadOnly(p)).toBe(false);
   });
 });
 
@@ -203,7 +190,6 @@ describe('output EQ presets', () => {
         expect(x.bw_oct).toBeLessThanOrEqual(DSP_LIMITS.EQ_BW_OCT[1]);
         expect(eqModesForBand(band, 3)).toContain(x.mode);
       });
-      // Applying a preset writes the 3 bands of the selected slot only.
       for (const slot of [0, 2, 10, 11]) {
         const w = presetWrites(p, slot);
         expect(w.map((x) => x.slot)).toEqual([slot, slot, slot]);
@@ -254,7 +240,6 @@ describe('mk5 meter map', () => {
 describe('output patch', () => {
   it('follows the patch only for known destinations', async () => {
     const { outputSourcePoint, mk5MeterLevels, METER_SLOT, rawToLinear, MK5_PATCH_DEST } = await import('./meterMap');
-    // Destinations read on a card: Main 38/39, Line 3-4 40/41, Line 5-10 32-37, Phones 42/43.
     expect(MK5_PATCH_DEST).toEqual([38, 39, 40, 41, 32, 33, 34, 35, 36, 37, 42, 43]);
     const patch = new Array(80).fill(255);
     patch[10] = 46;
@@ -267,20 +252,17 @@ describe('output patch', () => {
     expect(outputSourcePoint(10, [], dests)).toBe(64); // destination beyond the table
     expect(outputSourcePoint(11, [...patch.slice(0, 11), 255], dests)).toBe(255); // nothing patched: silent
     expect(outputSourcePoint(99, patch, dests)).toBe(255);
-    // No patch: each output at its own processing point (Phones = 64/65).
     const raw = new Array(100).fill(255);
     raw[46] = 20; // Main mix, -10 dB
     raw[47] = 22;
     raw[64] = 164; // Phones mix, -82 dB (not patched anywhere)
     raw[65] = 164;
     expect(mk5MeterLevels(raw)[METER_SLOT.output(10)]).toBeCloseTo(rawToLinear(164), 9);
-    // Patch read on the card: the headphone jack (42/43) plays the Main mix.
     const card = [37, 32, 38, 39, 35, 36, 33, 34, 46, 47, 44, 45, 24, 25, 26, 27, 28, 29, 30, 31, 23, 23, 23, 23, 48, 49, 16, 17, 18, 19, 20, 21, 54, 55, 56, 57, 62, 63, 46, 47, 48, 49, 46, 47, 46, 47, 37, 32, 38, 39, 44, 45, 24, 25, 35, 36, 33, 34, 26, 27, 28, 29, 0, 1, 2, 3, 4, 30, 31, 23, 5, 6, 7, 8, 9, 10, 11, 23, 23, 23];
     const lv = mk5MeterLevels(raw, card);
     expect(lv[METER_SLOT.output(10)]).toBeCloseTo(rawToLinear(20), 9);
     expect(lv[METER_SLOT.output(11)]).toBeCloseTo(rawToLinear(22), 9);
     expect(lv[METER_SLOT.output(0)]).toBeCloseTo(rawToLinear(20), 9); // Main unchanged
-    // On that table every output but Phones reads the same point as without a patch.
     const own = [46, 47, 48, 49, 54, 55, 56, 57, 62, 63, 64, 65];
     own.forEach((p, o) => expect(outputSourcePoint(o, card)).toBe(o >= 10 ? p - 18 : p));
   });

@@ -2,7 +2,7 @@
 
 High-performance **Rust** web controller and bidirectional **OSC** bridge for the **MOTU UltraLite-mk5** audio interface. A single Rust binary embeds a dark-theme Svelte web UI and serves it together with a WebSocket API. OSC controllers (TouchOSC, QLab, ...) and browsers share one state core, so every change made from either side is applied, clamped and broadcast back to all clients.
 
-**Status:** in daily use on a real UltraLite-mk5 (firmware 2.0.8). The device is identified on connect, its whole state is read back, levels are metered, and the mixes, preamps, trims and monitoring are controlled. The input and output EQ are written to the card; dynamics, reverb and clock are read from it, and writing them is enabled one feature at a time after a test on a card.
+**Status:** in daily use on a real UltraLite-mk5 (firmware 2.0.8). The device is identified on connect, its whole state is read back, levels are metered, and the mixes, preamps, trims and monitoring are controlled. The input and output EQ are written to the card; dynamics, reverb and clock are read from it and shown, but not written yet.
 
 ![Mixer view: one tab per mix, strips grouped under Mic, Line, S/PDIF and Optical headings with pan, fader, level meter, mute/solo and DSP; the Monitor fader with its dB scale on the right; the Control Room bar at the bottom with an on/off button for Monitor and Phones; the header with the sample rate, the current preset, the ⋯ button, the Simple button and the amber Demo pill](docs/images/webui-mixer.png)
 
@@ -29,7 +29,7 @@ Source of truth: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8 (Q3) and [`d
 - **Metered:** every mixer input (after the input DSP), each preamp (before the DSP), every analog output and the phones (before the trim), S/PDIF and optical inputs. One byte per point, −0.5 dB per step, about 30 updates per second.
 - **Output EQ, read and written:** 3 bands (type, on/off, frequency, gain, Q) on each of the card's EQ slots: Main, Line 3–10, Phones and the Reverb (the card has a twelfth, unused slot that is hidden and never written).
 - **Input EQ, read and written:** analog inputs 1–8 (Mic 1–2, Line 3–8), 4 bands (type, on/off, frequency, gain, Q). On a stereo input pair CueMix uses the left channel's EQ; edit that one.
-- **Read from the device, not written yet:** compressor (inputs 1–8), gate (mic 1–2), reverb (decay, damping, pre-delay, width, preset), sample rate and clock source. The UI shows the card's settings and says when a change is not sent yet. Reverb sends are the Reverb mix faders and the reverb return is the "Reverb" mixer input pair in every mix.
+- **Read from the device, not written yet:** compressor (inputs 1–8), gate (mic 1–2), reverb (decay, damping, pre-delay, width, preset), sample rate and clock source. The UI shows the card's settings and says when a change is not sent yet. With a MOTU connected, the server refuses changes to them (and to Dim, A/B and routing) from the web UI, OSC and the API, and loading a preset keeps the card's values. Demo mode simulates everything. Reverb sends are the Reverb mix faders and the reverb return is the "Reverb" mixer input pair in every mix.
 - **Detected on connect:** model, firmware, channel counts, stereo pairs and the CueMix 5 channel/mix names (the UI sizes itself to the device).
 - **Known but not implemented:** routing (prop 5010: one source per output; the mixes cover normal use), A/B speakers (5015–5017), talkback settings (5026–5031), loopback source (5014). DIM has no hardware property. There is no global EQ bypass on the hardware: on/off is per band.
 
@@ -44,7 +44,7 @@ Source of truth: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8 (Q3) and [`d
 - Native units in state, presets and JSON (`gain` for mix faders, `db` for main, phones and preamps). The `0..1` fader position exists only at the edges: OSC and the UI fader.
 - Hardware-priority sync: on (re)connection the device pushes its full state, which is applied and broadcast. The server never writes its own state back to the device on reconnect.
 - Per-parameter throttle toward the device (40 msg/s by default, last value always sent).
-- Device discovery: explicit IP, then mDNS (provisional), then the ARP table plus a TCP probe.
+- Device discovery: explicit IP, then mDNS (provisional), then the ARP table plus a TCP probe. Discovered devices must have a link-local (`169.254.x.x`) address and be reached through `[network] motu_interface`; when that setting is empty or names no present interface, through any interface except the one of the default route. Set `[motu] ip` for any other. A connected device that sends nothing for a few seconds and ignores a ping is treated as disconnected.
 - Offline demo mode when the device is absent, plus presets and channel labels.
 - Single binary with the UI embedded (`rust-embed`), running as non-root.
 
@@ -154,7 +154,7 @@ The DSP drawer and the output EQ follow CueMix 5: a curve with draggable bands, 
 ```sh
 cd frontend && npm install
 npm run dev      # Vite dev server, proxies /ws and /api to 127.0.0.1:8080
-npm test         # vitest (incl. protocol.ts against design/vectors/protocol.json)
+npm test         # vitest: logic in Node, components (*.dom.test.ts) in jsdom
 npm run check    # svelte-check
 npm run build    # outputs frontend/dist (embedded into the binary)
 ```
@@ -166,11 +166,11 @@ UDP `:8000`. **Indices are 1-based on the wire** (the server converts them to 0-
 | Address | Argument | Parameter (conversion) |
 |---|---|---|
 | `/mix/{bus}/ch/{ch}/vol` | float `0..1` | `mix_vol` → `gain = (p/0.75)^K`, K ≈ 4.8024; `0.75` = 0 dB, `1.0` = +12 dB |
-| `/mix/{bus}/ch/{ch}/pan` | float `-1..1` | `mix_pan` (not mapped to hardware yet) |
+| `/mix/{bus}/ch/{ch}/pan` | float `-1..1` | `mix_pan` |
 | `/mix/{bus}/ch/{ch}/mute` · `/solo` | int/float/bool | `mix_mute` · `mix_solo` |
 | `/mix/main/vol` | float `0..1` | `main_vol` → `db` (trim: `1.0` = 0 dB, `0` = −100 dB) |
 | `/mix/main/power` · `/controlroom/phones/power` | int/float/bool | Monitor / Phones on-off (server-side fade, level remembered; Main also switches the speaker plug when one is set). Feedback: int `0/1` = where the channel is going (1 as soon as a fade-in starts, 0 as soon as a fade-out starts) |
-| `/preamp/{ch}/gain` | float dB `0..74` | `preamp_gain` (`db`) |
+| `/preamp/{ch}/gain` | float dB `0..74` (line inputs `0..20`) | `preamp_gain` (`db`) |
 | `/preamp/{ch}/48v` · `/pad` · `/phase` | int | `phantom` · `pad` · `phase` |
 | `/eq/{ch}/band/{b}/mode` · `/bypass` | int | `input_eq_mode` (0 bell, 1 low shelf, 2 high shelf, 3 high-pass; band 1: 0/1/3, bands 2–3: 0, band 4: 0/2, others refused) · `input_eq_bypass` (1 = bypassed); `ch` 1–8, `b` 1–4 |
 | `/eq/{ch}/band/{b}/freq` · `/gain` · `/bw` | float | `input_eq_freq` (Hz) · `input_eq_gain` (dB) · `input_eq_bw` (Q, 0.45–10) |
@@ -213,7 +213,7 @@ Endpoint `/ws`. Indices are **0-based** in JSON, and values use the native units
 
 - mix fader `gain`: linear, `0.0..=3.98107` (+12 dB), `1.0` = 0 dB
 - `db` for main and phones: integer `-100..=0`
-- `db` for preamp gain: integer `0..=74`
+- `db` for preamp gain: integer `0..=74` on the mic inputs, `0..=20` on the line inputs
 - `value` for pan: `-1.0..=1.0`
 
 ```json
@@ -239,7 +239,7 @@ On connection the server sends `snapshot`, `labels`, `presets`, `power`, `speake
 ```json
 {"event":"changed","params":[{"param":"dim","on":true}]}
 {"event":"status","connection":"online"}
-{"event":"session","active_preset":"live","modified":true,"connection":"online"}
+{"event":"session","active_preset":"live","modified":true,"connection":"online","writable":["input_eq_bw","main_vol"]}
 {"event":"presets","names":["default","live"],"hidden":["default"]}
 {"event":"power","main":{"on":false,"fading":null,"plug":null,"return_db":-18},"phones":{"on":true,"fading":null,"plug":null,"return_db":null}}
 {"event":"labels","channels":{"2":{"name":"Vox","color":"#06B6D4"}}}
@@ -247,7 +247,7 @@ On connection the server sends `snapshot`, `labels`, `presets`, `power`, `speake
 {"event":"error","message":"..."}
 ```
 
-`meters` is limited to 60 per second per client. Incoming messages are capped at 256 KiB. `import_preset` stores the JSON it carries (the preset file format, any readable version) as `<name>.json`, then recalls it like `load_preset`. The server does not send a `changed` back to the client that caused it. `hidden` lists the presets left out of the Simple view (`set_preset_in_simple`, kept in `<presets_dir>/.simple-view.json`). `return_db` is the whole-dB level an On fades back to while a channel is off or fading out (`null` while on); `set_return_level` changes it while the channel is off and is ignored while it is on.
+`writable` (also in the `snapshot` session) names the params the server can write to the card. `meters` is limited to 60 per second per client. Incoming messages are capped at 256 KiB. `import_preset` stores the JSON it carries (the preset file format, any readable version) as `<name>.json`, then recalls it like `load_preset`. The server does not send a `changed` back to the client that caused it. `hidden` lists the presets left out of the Simple view (`set_preset_in_simple`, kept in `<presets_dir>/.simple-view.json`). `return_db` is the whole-dB level an On fades back to while a channel is off or fading out (`null` while on); `set_return_level` changes it while the channel is off and is ignored while it is on.
 
 The server reads the speaker plug's relay every 10 seconds, and at once on `refresh_speaker_plug` or `GET /api/v1/summary?fresh=true` (Shelly and Tasmota; a custom plug cannot be read). A relay switched off at the wall shows Monitor as off without moving the volume, and On powers it again. A plug that does not answer shows as unknown.
 
@@ -258,11 +258,12 @@ Release assets (`v*.*.*` tags) are built by `.github/workflows/release.yml`: sta
 - **Proxmox VE (LXC)**: `sudo deploy/proxmox-setup.sh`. Creates a Debian 12 container with a LAN address and an isolated MOTU bridge (no gateway, container side `169.254.254.1/16`), installs the latest release, and enables the `cuemix-web` service. Optional answers can go in `deploy/proxmox.env` (copy `deploy/proxmox.env.example`). Use `--dry-run` to preview. The bridge is defined in `/etc/network/interfaces.d/cuemix-motu.cfg`; if `/etc/network/interfaces` does not load it, the script offers to append `source /etc/network/interfaces.d/cuemix-motu.cfg` (keeping a backup) and stops if you decline. The MOTU USB link is attached to that bridge by a udev rule when it is plugged in, and again by the bridge's `post-up` hook after every host network reload (`ifreload -a` or "Apply Configuration" in the Proxmox GUI detaches bridge ports that are not declared in `/etc/network/interfaces`). A systemd timer (`cuemix-motu-bridge.timer`) also re-attaches it every 30 s if anything detaches it, and NetworkManager, if the host runs it, is told to leave the link unmanaged (it would otherwise run DHCP on it and its re-activations detach the link from the bridge).
   - *Troubleshooting: the UI says "Demo — no MOTU" while the MOTU is plugged in.* On the host, `bridge link show` should list the MOTU interface (`enx…`, MAC-based name) with `master vmbr2` (your MOTU bridge). If it is missing, re-attach it with `/usr/local/sbin/cuemix-motu-bridge --all` (or `/usr/local/sbin/cuemix-motu-bridge enx…`), then re-run `sudo deploy/proxmox-setup.sh --update` so the post-up hook is installed. The link is normally re-attached automatically within 30 s; see the re-attach events with `journalctl -u cuemix-motu-bridge`. Host-side changes (helper, udev rule, timer) only arrive with `sudo deploy/proxmox-setup.sh --update`: the in-app updater only updates the container.
 - **Raspberry Pi / SBCs / Linux**: `sudo deploy/linux-setup.sh`. Detects the architecture, installs the release (binary taken from the `.deb` on Debian/Ubuntu, from the tarball otherwise), creates the `cuemix` service user, and sets up the systemd unit and the udev rule that gives the MOTU link `169.254.254.1/16`. Settings can go in `deploy/linux-setup.env`. `--uninstall` removes the installed pieces but keeps `/etc/cuemix-web` and `/var/lib/cuemix-web`.
-- **Docker**: `deploy/docker-compose.yml` uses **host networking**, which the link-local discovery and OSC UDP require. Images are multi-arch and run as the distroless `nonroot` user.
+- **`.deb` alone** (Debian, Ubuntu, Raspberry Pi OS): `sudo apt install ./cuemix-web-<tag>-<target>.deb`, after checking its signature (`minisign -Vm <file> -p deploy/minisign.pub`). The package creates the `cuemix` user, `/etc/cuemix-web/config.toml`, the service and the udev rule for the MOTU link. It is updated by installing the newer `.deb` the same way; it ships no `cuemix-update`, so the web UI offers no Install button. It refuses to install over a `linux-setup.sh` install (run `sudo deploy/linux-setup.sh --uninstall` first), and `linux-setup.sh` refuses a `.deb` install.
+- **Docker**: `deploy/docker-compose.yml` uses **host networking**, which the link-local discovery and OSC UDP require. The container cannot configure the host's interfaces, so give the MOTU link its `169.254.254.1/16` address on the host once, from a checkout: `sudo deploy/linux-setup.sh --motu-link` (udev rule and helper only; the rule also keeps NetworkManager off the MOTU link). Without systemd or udev, run `sudo ip link set <iface> up && sudo ip addr replace 169.254.254.1/16 dev <iface>` after each plug. Images are multi-arch and run as the distroless `nonroot` user; presets and labels live in the `cuemix-data` volume. An image can be built locally from the two musl binaries in `dist/amd64/` and `dist/arm64/` with `docker buildx build -f deploy/Dockerfile --platform linux/amd64,linux/arm64 .`.
 - **Reverse proxy**: the `/ws` WebSocket needs an upgrade-aware proxy. Forward `X-Forwarded-For` and `X-Forwarded-Host` (used for the client address and the Origin check), and set `[web] trust_forwarded_headers = true` and `allowed_origins` in `config.toml`. If the proxy passes the `Host` header through unchanged, neither setting is needed. The server only answers for host names an outside site cannot own (IP addresses, `localhost`, `*.local`, the mDNS name); list any other name the UI is reached by (the proxy's public name, a router DNS name) in `[web] allowed_hosts`, or requests get **421**.
 - **HTTPS**: cuemix-web serves plain HTTP only (by design); terminate TLS at the reverse proxy. The UI switches to `wss://` by itself when loaded over `https://`. Two common pitfalls: the proxy's backend must **not** use TLS towards cuemix-web (e.g. HAProxy "Encrypt(SSL)" unchecked), and idle WebSockets need a long tunnel timeout (HAProxy: `timeout tunnel 1h`), otherwise the UI reconnects every ~30 s.
 
-Both scripts are idempotent: an existing `config.toml` is never overwritten. The service is `deploy/cuemix-web.service`, and the udev rule template is `deploy/99-motu-mk5.rules.template`.
+Both scripts are idempotent: an existing `config.toml` is never overwritten. They refuse a latest release below the security floor (`deploy/min-version`, or a higher one the host remembers), and keep an installed version that is newer than the latest release. `proxmox-setup.sh` installs signed releases only; `--from-source` builds the container's binary from the unsigned `main` branch instead. The service is `deploy/cuemix-web.service`, and the udev rule template is `deploy/99-motu-mk5.rules.template`.
 
 ## Updating
 
@@ -270,36 +271,38 @@ Updates are never automatic. The running version is shown at the bottom right of
 
 **From the web UI.** The setup scripts install two small root systemd units next to the service. `cuemix-update-check.timer` checks GitHub every hour and writes the result, with the list of the newest releases, to `/var/lib/cuemix-web/update-status.json`. When a newer release exists, the Advanced view shows **vX available** next to the version (the page re-reads the result every 10 minutes and on reconnect; the circular-arrow button next to the version, or `pct exec <CTID> -- systemctl start cuemix-update-check.service`, checks right away), with the release notes and an **Install** button. Pressing it only writes `/var/lib/cuemix-web/update-request` (empty, or one release tag); `cuemix-update-request.path` sees that file and runs `cuemix-update --run-request` as root, with every safety check below, and the page reconnects to the new version. Meanwhile a dialog shows the steps (**Waiting for the installer**, **Downloading and verifying**, **Restarting**, **Checking the new version**, **Done**), read from the request file, the connection, the running version and the result file; **Hide** closes it and the badge brings it back. The web service itself stays unprivileged and never downloads anything.
 
-**Choosing a version.** **⋯ → Version** (Advanced settings) lists the releases (pre-releases only when the switch is on), marks the installed and the latest one, and has an **Install** button per row. Installing an older release is allowed down to the **security floor** (currently v1.0.0), but never from 1.x to 0.x (see [Releases](#releases-maintainers)), and goes through the same checks (sha256, health check, automatic rollback); the UI warns that settings added after that version (for example the speaker plug) stop working until you update again. Releases older than the floor would bring back a security hole or a serious bug: neither the UI nor the root updater installs them (only `sudo cuemix-update --version vX.Y.Z --force` from a root shell does). The newest release publishes its floor (`min-version` asset), so installed updaters pick up a higher one without being reinstalled. The request file is treated as untrusted input by the root side: read once, at most 64 bytes, one tag matching `vX.Y.Z[-pre]` (at or above the floor) or nothing, never passed through a shell, and the web service only writes tags found in the status file's release list. A second install within 30 s of the first is refused (429).
+**Choosing a version.** **⋯ → Version** (Advanced settings) lists the releases (pre-releases only when the switch is on), marks the installed and the latest one, and has an **Install** button per row. The arrow next to the installed version checks for a newer release at once. Installing an older release is allowed down to the **security floor** (currently v1.0.1), but never from 1.x to 0.x (see [Releases](#releases)), and goes through the same checks (sha256, health check, automatic rollback); the UI warns that settings added after that version (for example the speaker plug) stop working until you update again. Releases older than the floor would bring back a security hole or a serious bug: neither the UI nor the root updater installs them (only `sudo cuemix-update --version vX.Y.Z --force` from a root shell does). The newest release publishes its floor (`min-version` asset), so installed updaters of 1.0.0 and later pick up a higher one without being reinstalled; the highest floor whose signature checked out is kept on the host (`/var/lib/cuemix-update/floor`) and still applies when a later answer carries a lower one or none. The request file is treated as untrusted input by the root side: read once, at most 64 bytes, one tag matching `vX.Y.Z[-pre]` (at or above the floor) or nothing, never passed through a shell, and the web service only writes tags found in the status file's release list. A second install within 30 s of the first is refused (429).
 
 **Pre-releases** are a switch in the Version dialog, saved server-side in `/var/lib/cuemix-web/update-prefs.json` (`[storage] update_prefs_file`). It affects only what the UI offers (the update notice and the list); the root-side updater never reads it, and an install request always names its tag. Nothing is installed without a click. Until the switch has been saved once, `[update] channel` gives its default:
 
 ```toml
 [update]
 channel = "stable"        # published releases (vX.Y.Z)
-# channel = "prerelease"  # newest release, alphas/betas included (vX.Y.Z-alpha.N)
+# channel = "prerelease"  # highest version, alphas/betas included (vX.Y.Z-alpha.N)
 ```
 
-**Refresh the updater once per host after installing 1.0.0.** Releases from 1.0.0 on are signed with the key in `deploy/minisign.pub`. The updater that comes with 0.10.1 or 0.11.0 trusts it and installs 1.0.0; an older `cuemix-update` refuses it (`signature check failed`, nothing is installed, the server keeps running). Updating the app does not replace `cuemix-update`, and only the updater of 1.0.0 knows the 1.0.0 floor, so run this once, as root, in an up-to-date checkout of this repository (`git pull`):
+**Refresh the updater once per host after installing 1.0.1.** Releases from 1.0.0 on are signed with the key in `deploy/minisign.pub`. The updater that comes with 0.10.1 or later trusts it and installs 1.0.1; an older `cuemix-update` refuses it (`signature check failed`, nothing is installed, the server keeps running). Updating the app does not replace `cuemix-update`. The updater of 1.0.1 has the 1.0.1 floor built in; the one of 1.0.0 takes it from the newest release's signed `min-version` without remembering it; those of 0.11.0 and older ignore that file and can still install 1.0.0. Run this once, as root, in an up-to-date checkout of this repository (`git pull`):
 
 | Host | Command |
 |---|---|
 | Proxmox VE (on the host) | `sudo deploy/proxmox-setup.sh --update --ctid <CTID>` (also installs the newest release in the container) |
 | Raspberry Pi / Linux | `sudo deploy/linux-setup.sh --refresh-updater` (replaces only the updater and its units) |
 
-To check, this prints the key of `deploy/minisign.pub` (in Proxmox, put `pct exec <CTID> --` in front): `grep ^MINISIGN_PUBKEY= /usr/local/sbin/cuemix-update`. The same command repairs a host that already refused 1.0.0.
+To check, this prints the key of `deploy/minisign.pub` and the floor `1.0.1` (in Proxmox, put `pct exec <CTID> --` in front): `grep -E '^(MINISIGN_PUBKEY|MIN_VERSION)=' /usr/local/sbin/cuemix-update`. The refresh also repairs a host whose updater refused a release for its signature.
 
 **From a shell.** **Raspberry Pi / Linux** (installed by `linux-setup.sh`):
 
 ```bash
 sudo cuemix-update --check      # installed vs latest; exit 10 if an update is available
-sudo cuemix-update              # install the latest stable release
-sudo cuemix-update --pre        # include release candidates
+sudo cuemix-update              # install the latest stable release, if it is newer
+sudo cuemix-update --pre        # highest version, release candidates included
 sudo cuemix-update --version v0.3.0   # pin an exact version (up or down)
 sudo cuemix-update --rollback   # go back to the previous binary
 ```
 
-From 1.x, the only way back to 0.x is `--rollback`, which restores the binary kept on the host: the 0.x releases are below the floor and were signed by the earlier key.
+Without `--version`, `cuemix-update` only ever installs a version newer than the installed one; going back takes `--version` or `--rollback`.
+
+`--rollback` restores the binary kept on the host whatever its version, floor or not: after an update from 1.0.0, that is 1.0.0. Installing 1.0.0 again by tag takes `--version v1.0.0 --force` from a root shell. From 1.x, the only way back to 0.x is `--rollback`: the 0.x releases are below the floor and were signed by the earlier key.
 
 **Proxmox VE** (from the host, in your checkout): `sudo deploy/proxmox-setup.sh --update` (same `--pre` / `--version` flags, `--ctid N` to pick the container). It refreshes `cuemix-update` and the update units inside the container, then updates the binary. On the host it also refreshes the MOTU helper, udev rule and bridge post-up hook (no network reload); bridges and the container config are not changed. Inside the container, `cuemix-update` works as above (`pct exec <CTID> -- cuemix-update`).
 
@@ -309,15 +312,13 @@ How an update stays safe:
 
 - The download is verified (minisign signature against the pinned release key, then sha256) and the new binary must report the expected version before anything is replaced.
 - The binary is swapped atomically; the previous one is kept as `/usr/local/bin/cuemix-web.prev`.
-- After the restart, `/api/health` must answer with the new version within 15 s — otherwise the previous binary is restored automatically and the last service logs are printed.
+- After the restart, `/api/health` must answer, on the address of `[network] http_bind`, with the new version within 15 s — otherwise the previous binary is restored automatically and the last service logs are printed.
 - `config.toml`, presets and labels are never touched. Presets carry a format version: presets saved by older versions keep loading; a preset saved by a newer version is refused with a clear message (after a rollback) instead of being misread. Unknown keys in `config.toml` (e.g. written for a newer version) are logged as warnings, not fatal.
 
 `cuemix-update` exit codes: `0` updated or already up to date, `10` update available (`--check`), `1` error (nothing changed), `2` usage error, `4` another update is running, `5` update failed and was rolled back, `6` rollback failed (manual attention needed).
 
 ## Security
 
-- Never commit `config.toml`, `*.local.toml`, `deploy/*.env`, `.env`, keys, or `data/` contents (labels and presets). All are git-ignored, and `make check-secrets` / CI run gitleaks with a rule that blocks RFC1918 addresses.
-- Committed examples use only `192.0.2.x` (documentation range), `127.0.0.1`, and link-local `169.254.x.x`. Put real addresses only in local, git-ignored files.
 - Input is validated at every entry point (HTTP bodies, WebSocket and OSC commands, preset names, speaker plug URLs, OSC addresses): strict allowlists, size limits, no control characters, and wrong types are refused (unknown JSON fields too, in update requests and plug/OSC settings). Details in `docs/ARCHITECTURE.md` §6.
 - The server runs as a non-root user, and production code avoids `unwrap`/`expect` (enforced by a clippy lint).
 - DNS-rebinding guard: requests must name a known host (IP address, `localhost`, `*.local`, the mDNS name, or `[web] allowed_hosts`), otherwise 421. Cross-site `Origin` headers are refused on `/ws`, `/api/v1/*` and `/api/update*`.
@@ -327,20 +328,14 @@ How an update stays safe:
 - Resource limits: 10 s to send request headers, 256 HTTP connections, 64 WebSockets (16 per client address), 200 presets. OSC datagrams from outside the local network are ignored.
 - The service runs in a tight systemd sandbox (`systemd-analyze security cuemix-web`: about 1.4); the root update units may only write the binary and the two state directories.
 - The root updater never runs the app's binary as root: its `--version` check runs as `nobody`. The setup scripts do not run it.
-- Releases are signed (minisign); the installers and `cuemix-update` only install files signed by the project key, under their exact name (see [Releases](#releases-maintainers)). Release jobs that run third-party build code get a read-only token, and release builds use no caches.
+- Releases are signed (minisign); the installers and `cuemix-update` only install files signed by the project key, under their exact name (see [Releases](#releases)). Release jobs that run third-party build code get a read-only token, and release builds use no caches.
 - The web UI's npm packages are build-time only, and npm never runs their install scripts (`frontend/.npmrc` sets `ignore-scripts=true`; CI also passes `--ignore-scripts`). CI audits both dependency trees (`cargo audit`, `npm audit`).
 
-### Releases (maintainers)
+### Releases
 
 Every release file is signed with [minisign](https://jedisct1.github.io/minisign/) by the key in [`deploy/minisign.pub`](deploy/minisign.pub) (ID `0C1985ECA5045AF1`), for every version. The installers and `cuemix-update` refuse any download that is not signed by that key under its exact file name (tag and architecture included), so a release changed after the fact, or a file passed off under another name, is never installed. The 0.x releases were signed by an earlier key, which nothing accepts any more, `--force` and `--version` included.
 
-The published floor (`min-version`) is signed with the tag of its release in the trusted comment (`cuemix-web min-version v1.2.0`). `cuemix-update` reads it from the newest release that GitHub lists and ignores it unless the comment names that same tag, so an older signed floor served in its place cannot hide a raise. One-time setup:
-
-1. Generate the key pair on your own machine, with a password: `minisign -G -p minisign.pub -s cuemix-release.key` (Debian 12 or Ubuntu 23.04 and newer: `apt install minisign`). Keep `cuemix-release.key` and its password offline as a backup.
-2. Commit `minisign.pub` as `deploy/minisign.pub` and put its second line in `MINISIGN_PUBKEY` in `deploy/cuemix-update.sh`. CI checks that both hold the same key (`scripts/check-release-keys.sh`).
-3. In GitHub: **Settings → Environments → New environment** `release`, add yourself as **required reviewer**, limit deployments to tags `v*`, and add two environment secrets: `MINISIGN_SECRET_KEY` (the whole content of `cuemix-release.key`) and `MINISIGN_PASSWORD`.
-
-To release, merge a PR made with `scripts/bump-version.sh X.Y.Z`. The merge tags `vX.Y.Z` and starts the release workflow (see [`docs/RELEASING.md`](docs/RELEASING.md)). The release workflow then pauses at **Sign release files** until you approve it. Only that job can read the key: it runs no third-party build code and checks every signature against `deploy/minisign.pub` before anything is published. Changing the key needs a hand-over release, signed with the current key, whose updater also trusts the new one; every host then refreshes its updater (see [Updating](#updating)), since an installed updater only trusts the key it was installed with. A host rolled back to 0.x (`--rollback`, or a failed update) keeps its updater and installs 1.x releases again.
+The published floor (`min-version`) is signed with the tag of its release in the trusted comment (`cuemix-web min-version v1.2.0`). `cuemix-update` reads it from the newest release that GitHub lists and ignores it unless the comment names that same tag, so an older signed floor served in its place cannot hide a raise. How releases are made: [`docs/RELEASING.md`](docs/RELEASING.md).
 
 `minisign` is not packaged for Ubuntu 22.04; there, install it from the upstream release before running `deploy/linux-setup.sh`.
 
@@ -349,8 +344,9 @@ To release, merge a PR made with `scripts/bump-version.sh X.Y.Z`. The merge tags
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (in French): living technical source of truth covering module map, contracts, protocol details and decision log. Structural changes must update it together with this README.
 - [`docs/MOTU-PROTOCOL.md`](docs/MOTU-PROTOCOL.md) (in French): hardware protocol findings, from a real connect dump, meter-probe sessions and CueMix 5's property table; open questions are listed there and in ARCHITECTURE §8.
 - [`docs/CUEMIX-CAPTURE.md`](docs/CUEMIX-CAPTURE.md): how to capture CueMix 5's traffic, for anything still unknown.
-- [`docs/HANDOFF.md`](docs/HANDOFF.md): original project specification (v12.0.0).
+- [`docs/HANDOFF.md`](docs/HANDOFF.md) (in French): the original project specification, kept as history.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): rules for changes to this repository.
 
 ## License
 
-MIT
+cuemix-web is licensed under the [MIT License](LICENSE): you may use, copy, modify and redistribute it, commercially too, as long as the copyright and license notice stay with it. It comes without warranty.

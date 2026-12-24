@@ -290,28 +290,16 @@ async fn write_atomic_mode(path: &Path, bytes: &[u8], private: bool) -> Result<(
     written
 }
 
-/// Unique scratch directory for a unit test (`cuemix-{prefix}-{tag}-{pid}-{nanos}`).
-#[cfg(test)]
-pub(crate) fn test_dir(prefix: &str, tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "cuemix-{prefix}-{tag}-{}-{nanos}",
-        std::process::id()
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::{ChannelLabel, Param};
+    use crate::test_tmp::test_dir;
 
     #[tokio::test]
     async fn delete_rename_and_the_simple_view_list() {
         let dir = test_dir("test", "manage");
-        let store = PresetStore::new(&dir);
+        let store = PresetStore::new(&*dir);
         let st = MotuState::new(crate::state::Topology::default());
         store.save("Evening", &st).await.unwrap();
         store.save("Live", &st).await.unwrap();
@@ -360,7 +348,7 @@ mod tests {
     #[tokio::test]
     async fn save_load_list() {
         let dir = test_dir("test", "presets");
-        let store = PresetStore::new(&dir);
+        let store = PresetStore::new(&*dir);
         assert_eq!(store.list().await.ok(), Some(vec![]));
         let mut state = MotuState::default();
         let _ = state.apply(&Param::Dim { on: true });
@@ -413,6 +401,7 @@ mod tests {
 mod compat_tests {
     use super::*;
     use crate::state::{Param, Reverb, Topology};
+    use crate::test_tmp::test_dir;
 
     /// Frozen v1 preset (written by cuemix-web 0.3). Never edit it: it guards
     /// that later versions keep reading presets saved then.
@@ -454,6 +443,16 @@ mod compat_tests {
         assert_eq!(p.state.reverb, Reverb::default());
         assert!(p.state.control_room.talkback);
         assert!(p.state.normalized().is_ok());
+    }
+
+    #[test]
+    fn a_v1_reverb_that_no_longer_parses_is_dropped() {
+        let text = r#"{"schema_version":1,"name":"r","state":{
+            "reverb":{"preset":"hall","decay":"long"},
+            "control_room":{"mono":true}}}"#;
+        let p = parse_preset("r", text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.state.reverb, Reverb::default());
+        assert!(p.state.control_room.mono);
     }
 
     #[test]
@@ -603,8 +602,8 @@ mod compat_tests {
 
     #[tokio::test]
     async fn labels_read_back_from_disk_are_validated() {
-        let dir =
-            std::env::temp_dir().join(format!("cuemix-labels-hostile-{}", std::process::id()));
+        use crate::test_tmp::test_dir;
+        let dir = test_dir("labels", "hostile");
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let file = dir.join("labels.json");
         let text = r##"{"channels":{
@@ -619,5 +618,27 @@ mod compat_tests {
         tokio::fs::write(&file, "{{{ not json").await.unwrap();
         assert!(load_labels(&file).await.is_err());
         let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn only_a_missing_path_reads_as_empty() {
+        let dir = test_dir("test", "unreadable");
+        std::fs::create_dir_all(dir.join(SIMPLE_HIDDEN_FILE)).unwrap();
+        std::fs::write(dir.join("plain"), "x").unwrap();
+        assert!(PresetStore::new(dir.join("plain")).list().await.is_err());
+        assert!(PresetStore::new(&*dir).load_hidden().await.is_err());
+        assert!(load_labels(&dir).await.is_err());
+    }
+
+    #[test]
+    fn a_preset_takes_the_name_of_its_file() {
+        let st = MotuState::new(crate::state::Topology::default());
+        let text = serde_json::json!({
+            "schema_version": PRESET_SCHEMA_VERSION,
+            "name": "inner",
+            "state": st,
+        })
+        .to_string();
+        assert_eq!(parse_preset("outer", &text).unwrap().name, "outer");
     }
 }

@@ -1,26 +1,3 @@
-//! MOTU IP discovery.
-//!
-//! [`discover`] returns an **ordered list of candidates** the client tries in
-//! turn: explicit `[motu].ip` from config (when set it is the only candidate:
-//! a pinned address is never second-guessed) -> UDP announcement on port 1280
-//! -> mDNS/Bonjour browse via `mdns-sd` -> ARP neighbour table
-//! (`/proc/net/arp`, Linux) + TCP probe. Every address of this host is excluded
-//! from the discovered candidates (we publish our own `_http._tcp` service on
-//! every interface, including the MOTU link). [`link_local_interfaces`] lists
-//! the local `169.254.0.0/16` interfaces.
-//!
-//! PROVISIONAL (announcement): `docs/MOTU-PROTOCOL.md` documents a JSON
-//! announcement (`{"uid","name","ip","model","version","interval"}`) on UDP
-//! port 1280 but not the multicast group. We bind `0.0.0.0:1280` for at most
-//! [`ANNOUNCE_LISTEN`] and accept datagrams from `169.254.0.0/16` sources whose
-//! JSON mentions "UltraLite"/"MOTU"; the *source* IP is used. No group is
-//! joined and `SO_REUSEADDR` is not set (no `socket2` dependency): if the port
-//! is taken the step is skipped.
-//!
-//! PROVISIONAL (mDNS): the MOTU's service type is unknown. We browse
-//! `_http._tcp.local.` and keep resolved services whose instance name contains
-//! "MOTU"/"UltraLite" (case-insensitive) and that are not local addresses.
-
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -28,20 +5,16 @@ use std::time::Duration;
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
 
-/// A local interface holding an IPv4 link-local address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkLocalIface {
     pub name: String,
     pub addr: Ipv4Addr,
 }
 
-/// `true` when `ip` is in the IPv4 link-local range `169.254.0.0/16`.
 pub fn is_link_local(ip: Ipv4Addr) -> bool {
     ip.is_link_local()
 }
 
-/// Local interfaces with a `169.254.0.0/16` address (candidate MOTU links),
-/// optionally restricted to `preferred` (config `network.motu_interface`).
 pub fn link_local_interfaces(preferred: Option<&str>) -> std::io::Result<Vec<LinkLocalIface>> {
     let found = if_addrs::get_if_addrs()?
         .into_iter()
@@ -57,13 +30,75 @@ pub fn link_local_interfaces(preferred: Option<&str>) -> std::io::Result<Vec<Lin
     Ok(found)
 }
 
-/// Parse the text of `/proc/net/arp` into neighbour IPv4 addresses.
-///
-/// Incomplete entries (flags `0x0`) and malformed lines are skipped. When
-/// `iface` is `Some` (and non-empty) only entries of that device are kept.
+#[derive(Debug, Clone, Default)]
+pub struct MotuLink {
+    interface: Option<String>,
+    addrs: Vec<(String, IpAddr)>,
+    lan: HashSet<String>,
+}
+
+impl MotuLink {
+    pub fn new(interface: Option<&str>, addrs: Vec<(String, IpAddr)>, routes: &str) -> Self {
+        let device = |name: &str| name.split(':').next().unwrap_or_default().to_owned();
+        Self {
+            interface: interface.filter(|i| !i.is_empty()).map(str::to_owned),
+            addrs: addrs.into_iter().map(|(n, a)| (device(&n), a)).collect(),
+            lan: default_route_interfaces(routes),
+        }
+    }
+
+    pub fn detect(interface: Option<&str>) -> Self {
+        let addrs = if_addrs::get_if_addrs()
+            .map(|v| v.into_iter().map(|i| (i.name.clone(), i.ip())).collect())
+            .unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        let routes = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
+        #[cfg(not(target_os = "linux"))]
+        let routes = String::new();
+        Self::new(interface, addrs, &routes)
+    }
+
+    pub fn is_local(&self, ip: IpAddr) -> bool {
+        self.addrs.iter().any(|(_, a)| *a == ip)
+    }
+
+    pub fn carries(&self, source: IpAddr) -> bool {
+        let Some((name, _)) = self.addrs.iter().find(|(_, a)| *a == source) else {
+            return false;
+        };
+        match &self.interface {
+            Some(wanted) if self.addrs.iter().any(|(n, _)| n == wanted) => name == wanted,
+            _ => !self.lan.contains(name),
+        }
+    }
+
+    pub fn reaches(&self, ip: Ipv4Addr) -> bool {
+        source_address(ip).is_some_and(|source| self.carries(source))
+    }
+}
+
+fn source_address(ip: Ipv4Addr) -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((ip, ANNOUNCE_PORT)).ok()?;
+    socket.local_addr().ok().map(|a| a.ip())
+}
+
+pub fn default_route_interfaces(routes: &str) -> HashSet<String> {
+    routes
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            (cols.get(1) == Some(&"00000000") && cols.get(7) == Some(&"00000000"))
+                .then(|| cols.first().map(|c| (*c).to_owned()))
+                .flatten()
+        })
+        .collect()
+}
+
 pub fn parse_proc_net_arp(text: &str, iface: Option<&str>) -> Vec<Ipv4Addr> {
     text.lines()
-        .skip(1) // header
+        .skip(1)
         .filter_map(|line| {
             let mut cols = line.split_whitespace();
             let ip: Ipv4Addr = cols.next()?.parse().ok()?;
@@ -81,7 +116,6 @@ pub fn parse_proc_net_arp(text: &str, iface: Option<&str>) -> Vec<Ipv4Addr> {
         .collect()
 }
 
-/// `true` when a TCP connection to `ip:port` succeeds within `limit`.
 pub async fn probe(ip: IpAddr, port: u16, limit: Duration) -> bool {
     matches!(
         timeout(limit, TcpStream::connect(SocketAddr::new(ip, port))).await,
@@ -89,34 +123,25 @@ pub async fn probe(ip: IpAddr, port: u16, limit: Duration) -> bool {
     )
 }
 
-/// UDP port of the MOTU announcement (PROVISIONAL, see module docs).
 pub const ANNOUNCE_PORT: u16 = 1280;
-/// How long the announcement listener waits.
 pub const ANNOUNCE_LISTEN: Duration = Duration::from_millis(1500);
 
-/// Every address of this host (loopback included).
-pub fn local_addrs() -> HashSet<IpAddr> {
-    if_addrs::get_if_addrs()
-        .map(|v| v.into_iter().map(|i| i.ip()).collect())
-        .unwrap_or_default()
-}
-
-/// Does a resolved mDNS service look like a MOTU? The *name* must match
-/// "motu"/"ultralite" (case-insensitive); addresses belonging to this host
-/// (`local`) never qualify, whatever the name (our own announcement).
-fn looks_like_motu(fullname: &str, addrs: &[IpAddr], local: &HashSet<IpAddr>) -> Option<Ipv4Addr> {
+fn looks_like_motu(
+    fullname: &str,
+    addrs: &[IpAddr],
+    link: &MotuLink,
+    reaches: &dyn Fn(Ipv4Addr) -> bool,
+) -> Option<Ipv4Addr> {
     let lower = fullname.to_ascii_lowercase();
     if !(lower.contains("motu") || lower.contains("ultralite")) {
         return None;
     }
     addrs.iter().find_map(|a| match a {
-        IpAddr::V4(v4) if !local.contains(a) => Some(*v4),
+        IpAddr::V4(v4) if is_link_local(*v4) && !link.is_local(*a) && reaches(*v4) => Some(*v4),
         _ => None,
     })
 }
 
-/// Parse one announcement datagram (PROVISIONAL): a JSON object mentioning
-/// "UltraLite"/"MOTU" sent from a `169.254.0.0/16` source. Returns the source IP.
 pub fn parse_announcement(datagram: &[u8], src: Ipv4Addr) -> Option<Ipv4Addr> {
     if !is_link_local(src) {
         return None;
@@ -130,12 +155,22 @@ pub fn parse_announcement(datagram: &[u8], src: Ipv4Addr) -> Option<Ipv4Addr> {
     (lower.contains("ultralite") || lower.contains("motu")).then_some(src)
 }
 
-/// Listen for the MOTU announcement for at most `limit` (PROVISIONAL).
-/// Bind failures are logged at debug and skipped.
+fn announced_candidate(
+    datagram: &[u8],
+    src: Ipv4Addr,
+    link: &MotuLink,
+    reaches: &dyn Fn(Ipv4Addr) -> bool,
+) -> Option<Ipv4Addr> {
+    if link.is_local(IpAddr::V4(src)) {
+        return None;
+    }
+    parse_announcement(datagram, src).filter(|ip| reaches(*ip))
+}
+
 pub async fn announcement_discover(
     port: u16,
     limit: Duration,
-    local: &HashSet<IpAddr>,
+    link: &MotuLink,
 ) -> Option<Ipv4Addr> {
     let sock = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).await {
         Ok(s) => s,
@@ -156,19 +191,15 @@ pub async fn announcement_discover(
             Err(_) => return None,
         };
         let IpAddr::V4(src) = from.ip() else { continue };
-        if local.contains(&from.ip()) {
-            continue;
-        }
         if let Some(data) = buf.get(..n) {
-            if let Some(ip) = parse_announcement(data, src) {
+            if let Some(ip) = announced_candidate(data, src, link, &|ip| link.reaches(ip)) {
                 return Some(ip);
             }
         }
     }
 }
 
-/// Blocking mDNS browse, bounded by `limit`.
-fn mdns_browse_blocking(limit: Duration, local: &HashSet<IpAddr>) -> Option<Ipv4Addr> {
+fn mdns_browse_blocking(limit: Duration, link: &MotuLink) -> Option<Ipv4Addr> {
     use mdns_sd::{ServiceDaemon, ServiceEvent};
     let daemon = match ServiceDaemon::new() {
         Ok(d) => d,
@@ -189,7 +220,8 @@ fn mdns_browse_blocking(limit: Duration, local: &HashSet<IpAddr>) -> Option<Ipv4
                         .iter()
                         .map(|a| a.to_ip_addr())
                         .collect();
-                    if let Some(ip) = looks_like_motu(info.get_fullname(), &addrs, local) {
+                    let name = info.get_fullname();
+                    if let Some(ip) = looks_like_motu(name, &addrs, link, &|ip| link.reaches(ip)) {
                         return Some(ip);
                     }
                 }
@@ -202,15 +234,13 @@ fn mdns_browse_blocking(limit: Duration, local: &HashSet<IpAddr>) -> Option<Ipv4
     found
 }
 
-/// mDNS browse (up to `limit`), run off the async runtime.
-pub async fn mdns_discover(limit: Duration, local: HashSet<IpAddr>) -> Option<Ipv4Addr> {
-    tokio::task::spawn_blocking(move || mdns_browse_blocking(limit, &local))
+pub async fn mdns_discover(limit: Duration, link: MotuLink) -> Option<Ipv4Addr> {
+    tokio::task::spawn_blocking(move || mdns_browse_blocking(limit, &link))
         .await
         .ok()
         .flatten()
 }
 
-/// Link-local ARP neighbours (Linux only; empty elsewhere).
 async fn arp_candidates(iface: Option<&str>) -> Vec<Ipv4Addr> {
     #[cfg(target_os = "linux")]
     {
@@ -232,24 +262,18 @@ async fn arp_candidates(iface: Option<&str>) -> Vec<Ipv4Addr> {
     }
 }
 
-/// Ordered, de-duplicated MOTU candidates (see module docs). Empty = nothing found.
-///
-/// An explicit IP is returned alone, unprobed (the connect attempt validates
-/// it). Otherwise: announcement and mDNS run concurrently (their order in the
-/// result is fixed), then ARP neighbours that answer a TCP probe. Local
-/// addresses never appear.
 pub async fn discover(explicit: Option<IpAddr>, port: u16, iface: Option<&str>) -> Vec<IpAddr> {
     if let Some(ip) = explicit {
         return vec![ip];
     }
-    let local = local_addrs();
+    let link = MotuLink::detect(iface);
     let (announced, mdns) = tokio::join!(
-        announcement_discover(ANNOUNCE_PORT, ANNOUNCE_LISTEN, &local),
-        mdns_discover(Duration::from_millis(1500), local.clone()),
+        announcement_discover(ANNOUNCE_PORT, ANNOUNCE_LISTEN, &link),
+        mdns_discover(Duration::from_millis(1500), link.clone()),
     );
     let mut out: Vec<IpAddr> = Vec::new();
     let mut add = |ip: IpAddr, how: &str| {
-        if !local.contains(&ip) && !out.contains(&ip) {
+        if !link.is_local(ip) && !out.contains(&ip) {
             tracing::info!(%ip, how, "MOTU candidate");
             out.push(ip);
         }
@@ -260,9 +284,12 @@ pub async fn discover(explicit: Option<IpAddr>, port: u16, iface: Option<&str>) 
     if let Some(ip) = mdns {
         add(IpAddr::V4(ip), "mDNS");
     }
-    for ip in arp_candidates(iface).await {
-        let ip = IpAddr::V4(ip);
-        if !local.contains(&ip) && probe(ip, port, Duration::from_millis(500)).await {
+    for found in arp_candidates(iface).await {
+        let ip = IpAddr::V4(found);
+        if !link.is_local(ip)
+            && link.reaches(found)
+            && probe(ip, port, Duration::from_millis(500)).await
+        {
             add(ip, "ARP + probe");
         }
     }
@@ -285,11 +312,92 @@ mod tests {
 
     #[test]
     fn enumeration_does_not_fail() {
-        // Host-dependent result; only the call itself must succeed.
         assert!(link_local_interfaces(None).is_ok());
         assert!(link_local_interfaces(Some("definitely-not-an-iface")).is_ok_and(|v| v.is_empty()));
-        assert!(
-            local_addrs().contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)) || local_addrs().is_empty()
+        let link = MotuLink::detect(None);
+        assert!(link.is_local(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert_eq!(
+            source_address(Ipv4Addr::LOCALHOST),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        );
+    }
+
+    const ROUTES: &str = "\
+Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask
+eth0\t00000000\t010200C0\t0003\t0\t0\t100\t00000000
+eth0\t0000FEA9\t00000000\t0001\t0\t0\t1000\t0000FFFF
+usb0\t0000FEA9\t00000000\t0001\t0\t0\t0\t0000FFFF
+";
+
+    const LAN: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+    const LAN_ALIAS: IpAddr = IpAddr::V4(Ipv4Addr::new(169, 254, 3, 3));
+    const CARD: IpAddr = IpAddr::V4(Ipv4Addr::new(169, 254, 254, 1));
+    const SPARE: IpAddr = IpAddr::V4(Ipv4Addr::new(169, 254, 8, 8));
+
+    fn host(interface: Option<&str>) -> MotuLink {
+        let addrs = [
+            ("eth0", LAN),
+            ("eth0:avahi", LAN_ALIAS),
+            ("usb0", CARD),
+            ("eth7", SPARE),
+        ];
+        MotuLink::new(
+            interface,
+            addrs.map(|(n, a)| (n.to_owned(), a)).to_vec(),
+            ROUTES,
+        )
+    }
+
+    #[test]
+    fn default_route_marks_the_lan_interface() {
+        assert_eq!(
+            default_route_interfaces(ROUTES),
+            HashSet::from(["eth0".to_owned()])
+        );
+        assert!(default_route_interfaces("").is_empty());
+    }
+
+    #[test]
+    fn a_named_motu_interface_is_the_only_one_that_carries_candidates() {
+        let link = host(Some("usb0"));
+        assert!(link.carries(CARD));
+        assert!(!link.carries(SPARE));
+        assert!(!link.carries(LAN));
+        assert!(!link.carries(LAN_ALIAS));
+    }
+
+    #[test]
+    fn without_a_present_motu_interface_the_lan_carries_no_candidate() {
+        for link in [host(None), host(Some("")), host(Some("absent0"))] {
+            assert!(link.carries(CARD));
+            assert!(link.carries(SPARE));
+            assert!(!link.carries(LAN));
+            assert!(!link.carries(LAN_ALIAS));
+            assert!(!link.carries(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1))));
+        }
+    }
+
+    #[test]
+    fn candidates_off_the_motu_link_are_dropped() {
+        let link = host(Some("usb0"));
+        let device = Ipv4Addr::new(169, 254, 5, 9);
+        let addrs = [IpAddr::V4(device)];
+        let name = "UltraLite._http._tcp.local.";
+        assert_eq!(announced_candidate(ANN, device, &link, &|_| false), None);
+        assert_eq!(
+            announced_candidate(ANN, device, &link, &|_| true),
+            Some(device)
+        );
+        assert_eq!(looks_like_motu(name, &addrs, &link, &|_| false), None);
+        assert_eq!(
+            looks_like_motu(name, &addrs, &link, &|_| true),
+            Some(device)
+        );
+        let other = Ipv4Addr::new(169, 254, 6, 6);
+        let both = [IpAddr::V4(device), IpAddr::V4(other)];
+        assert_eq!(
+            looks_like_motu(name, &both, &link, &|ip| ip == other),
+            Some(other)
         );
     }
 
@@ -329,25 +437,27 @@ garbage line
     fn mdns_heuristic() {
         let ll = [IpAddr::V4(Ipv4Addr::new(169, 254, 1, 2))];
         let other = [IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))];
-        let none = HashSet::new();
-        // Link-local alone is not enough (our own cuemix-web announcement).
-        assert!(looks_like_motu("cuemix-web._http._tcp.local.", &ll, &none).is_none());
-        assert!(looks_like_motu("x._http._tcp.local.", &ll, &none).is_none());
-        assert!(looks_like_motu("UltraLite-mk5._http._tcp.local.", &other, &none).is_some());
-        assert!(looks_like_motu("my-MOTU._http._tcp.local.", &ll, &none).is_some());
-        assert!(looks_like_motu("printer._http._tcp.local.", &other, &none).is_none());
+        let motu = |name: &str, addrs: &[IpAddr]| {
+            looks_like_motu(name, addrs, &MotuLink::default(), &|_| true)
+        };
+        assert!(motu("cuemix-web._http._tcp.local.", &ll).is_none());
+        assert!(motu("x._http._tcp.local.", &ll).is_none());
+        assert!(motu("UltraLite-mk5._http._tcp.local.", &other).is_none());
+        assert!(motu("UltraLite-mk5._http._tcp.local.", &ll).is_some());
+        assert!(motu("my-MOTU._http._tcp.local.", &ll).is_some());
+        assert!(motu("printer._http._tcp.local.", &other).is_none());
     }
 
     #[test]
     fn mdns_excludes_local_addresses() {
         let own = Ipv4Addr::new(169, 254, 254, 1);
-        let local: HashSet<IpAddr> = [IpAddr::V4(own)].into_iter().collect();
+        let local = MotuLink::new(None, vec![("usb0".to_owned(), IpAddr::V4(own))], "");
         let addrs = [IpAddr::V4(own), IpAddr::V4(Ipv4Addr::new(169, 254, 7, 7))];
-        assert_eq!(
-            looks_like_motu("UltraLite._http._tcp.local.", &addrs, &local),
-            Some(Ipv4Addr::new(169, 254, 7, 7))
-        );
-        assert!(looks_like_motu("UltraLite._http._tcp.local.", &addrs[..1], &local).is_none());
+        let motu = |addrs: &[IpAddr]| {
+            looks_like_motu("UltraLite._http._tcp.local.", addrs, &local, &|_| true)
+        };
+        assert_eq!(motu(&addrs), Some(Ipv4Addr::new(169, 254, 7, 7)));
+        assert!(motu(&addrs[..1]).is_none());
     }
 
     const ANN: &[u8] = br#"{"uid":"0001f2","name":"UltraLite-mk5","ip":"169.254.5.9","model":"UltraLite-mk5","version":"2.0.8","interval":2000}"#;
@@ -357,9 +467,7 @@ garbage line
         let src = Ipv4Addr::new(169, 254, 5, 9);
         assert_eq!(parse_announcement(ANN, src), Some(src));
         assert_eq!(parse_announcement(br#"{"name":"MOTU 8A"}"#, src), Some(src));
-        // Non link-local source.
         assert_eq!(parse_announcement(ANN, Ipv4Addr::new(192, 0, 2, 9)), None);
-        // Not JSON / not an object / unrelated device / not UTF-8 / empty.
         assert_eq!(parse_announcement(b"UltraLite", src), None);
         assert_eq!(parse_announcement(br#"["UltraLite"]"#, src), None);
         assert_eq!(parse_announcement(br#"{"name":"printer"}"#, src), None);
@@ -373,12 +481,11 @@ garbage line
             return;
         };
         let port = held.local_addr().map(|a| a.port()).unwrap_or(0);
-        // Port already bound (bind failure path) -> None, no panic.
-        let r = announcement_discover(port, Duration::from_millis(100), &HashSet::new()).await;
+        let link = MotuLink::default();
+        let r = announcement_discover(port, Duration::from_millis(100), &link).await;
         assert!(r.is_none());
-        // Free port, nothing sent -> bounded wait, None.
         drop(held);
-        let r = announcement_discover(port, Duration::from_millis(100), &HashSet::new()).await;
+        let r = announcement_discover(port, Duration::from_millis(100), &link).await;
         assert!(r.is_none());
     }
 

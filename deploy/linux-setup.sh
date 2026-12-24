@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# cuemix-web: Linux / single-board computer setup (see docs/HANDOFF.md section 6.2).
-#
-# Installs the prebuilt static release binary, a non-root service user, the
-# config and state directories, a systemd unit, and a udev rule that gives the
-# MOTU USB CDC-Ethernet link its link-local address when it appears.
-# Targets: Raspberry Pi, SBCs, and Linux desktops (x86_64, aarch64, armv7).
-#
-# Run as root from a checkout of this repository. Idempotent: existing config
-# is never overwritten.
-#
-# Usage: sudo deploy/linux-setup.sh [--dry-run] [--uninstall] [--refresh-updater] [--help]
 
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -21,19 +11,20 @@ UNIT_TEMPLATE="${SCRIPT_DIR}/cuemix-web.service"
 UPDATER_SRC="${SCRIPT_DIR}/cuemix-update.sh"
 PUBKEY_FILE="${SCRIPT_DIR}/minisign.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
+HELPER_TEMPLATE="${SCRIPT_DIR}/motu-linklocal.sh"
+FLOOR_SRC="${SCRIPT_DIR}/min-version"
 
 CONF_DIR="/etc/cuemix-web"
 STATE_DIR="/var/lib/cuemix-web"
 UNIT_PATH="/etc/systemd/system/cuemix-web.service"
 UDEV_RULE="/etc/udev/rules.d/99-motu-mk5.rules"
 HELPER_PATH="/usr/local/sbin/cuemix-motu-linklocal"
-NM_CONF="/etc/NetworkManager/conf.d/99-cuemix-motu.conf"
+OLD_NM_CONF="/etc/NetworkManager/conf.d/99-cuemix-motu.conf"
 UPDATER_PATH="/usr/local/sbin/cuemix-update"
 
 RELEASE_API="https://api.github.com/repos/lejeanf/cuemix-web/releases/latest"
 RELEASE_BASE="https://github.com/lejeanf/cuemix-web/releases/download"
 
-# Defaults, overridden by deploy/linux-setup.env.
 MOTU_IFACE_IP="169.254.254.1/16"
 INSTALL_DIR="/usr/local/bin"
 SERVICE_USER="cuemix"
@@ -43,13 +34,13 @@ OSC_PORT="8000"
 DRY_RUN=0
 UNINSTALL=0
 REFRESH_UPDATER=0
+MOTU_LINK=0
 WORKDIR=""
 TARGET=""
 TAG=""
 ASSET_NAME=""
+KEEP_INSTALLED=""
 
-# Logging, run (dry-run aware), the WORKDIR cleanup trap, install_if_changed and
-# UPDATE_UNITS, shared with the other setup script.
 # shellcheck source-path=SCRIPTDIR source=lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
 
@@ -62,19 +53,22 @@ Debian/Ubuntu), creates the cuemix service user, config and state directories,
 the systemd unit, and the MOTU udev rule (assigns 169.254.254.1/16 on hotplug).
 
 Usage:
-  sudo deploy/linux-setup.sh [--dry-run] [--uninstall] [--refresh-updater] [--help]
+  sudo deploy/linux-setup.sh [--dry-run] [--uninstall] [--refresh-updater]
+                             [--motu-link] [--help]
 
 Options:
   -n, --dry-run   Print every action without changing the system.
   --refresh-updater
                   Only reinstall cuemix-update and the update units of this
                   checkout, reload systemd and run a release check. Touches
-                  nothing else. Needed once per host after 0.10.1, so that it
-                  accepts the release key of 1.0.0 (an update replaces the
-                  binary, never these root-side files).
-  -u, --uninstall Remove the service, binary, udev rule, helper, user and the
-                  NetworkManager exception. /etc/cuemix-web and
-                  /var/lib/cuemix-web are kept. Packages are not removed.
+                  nothing else. Needed once per host after 1.0.1, so that it
+                  gets the 1.0.1 floor and updater fixes (an update replaces
+                  the binary, never these root-side files).
+  --motu-link     Only give the MOTU link its 169.254 address (udev rule and
+                  helper), for a Docker host.
+  -u, --uninstall Remove the service, binary, udev rule, helper and user.
+                  /etc/cuemix-web and /var/lib/cuemix-web are kept. Packages
+                  are not removed.
   -h, --help      Show this help and exit.
 
 Settings are read from deploy/linux-setup.env when it exists (copy
@@ -85,9 +79,6 @@ GitHub. Supported machine types: x86_64, aarch64/arm64, armv7l/armv6l.
 USAGE
 }
 
-# ---------------------------------------------------------------------------
-# Argument and environment checks
-# ---------------------------------------------------------------------------
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -95,10 +86,15 @@ parse_args() {
       -n|--dry-run) DRY_RUN=1 ;;
       -u|--uninstall) UNINSTALL=1 ;;
       --refresh-updater) REFRESH_UPDATER=1 ;;
+      --motu-link) MOTU_LINK=1 ;;
       *) log_err "unknown option: $1"; usage >&2; exit 2 ;;
     esac
     shift
   done
+  if [[ "${MOTU_LINK}" -eq 1 && ( "${UNINSTALL}" -eq 1 || "${REFRESH_UPDATER}" -eq 1 ) ]]; then
+    log_err "--motu-link cannot be combined with --uninstall or --refresh-updater"
+    exit 2
+  fi
 }
 
 require_root() {
@@ -124,8 +120,25 @@ load_config() {
   [[ "${OSC_PORT}" =~ ^[0-9]{1,5}$ ]] || die "OSC_PORT must be a port number"
 }
 
+refuse_package_install() {
+  local status=""
+  command -v dpkg-query >/dev/null 2>&1 || return 0
+  status="$(dpkg-query -W -f='${Status}' cuemix-web 2>/dev/null || true)"
+  [[ "${status}" != *" ok installed" ]] \
+    || die "cuemix-web is installed from the .deb: update it with dpkg, remove it with apt"
+}
+
 require_commands() {
   local cmd
+  if [[ "${MOTU_LINK}" -eq 1 ]]; then
+    for cmd in systemctl install udevadm ip; do
+      command -v "${cmd}" >/dev/null 2>&1 || die "required command not found: ${cmd}"
+    done
+    for cmd in "${UDEV_TEMPLATE}" "${HELPER_TEMPLATE}"; do
+      [[ -f "${cmd}" ]] || die "missing ${cmd} (run from a repository checkout)"
+    done
+    return 0
+  fi
   for cmd in systemctl install sha256sum; do
     command -v "${cmd}" >/dev/null 2>&1 || die "required command not found: ${cmd} (is systemd present?)"
   done
@@ -138,12 +151,11 @@ require_commands() {
     [[ -f "${CONFIG_EXAMPLE}" ]] || die "missing ${CONFIG_EXAMPLE} (run from a repository checkout)"
     [[ -f "${UPDATER_SRC}" ]] || die "missing ${UPDATER_SRC} (run from a repository checkout)"
     [[ -f "${PUBKEY_FILE}" ]] || die "missing ${PUBKEY_FILE} (run from a repository checkout)"
+    [[ -f "${FLOOR_SRC}" ]] || die "missing ${FLOOR_SRC} (run from a repository checkout)"
+    [[ -f "${HELPER_TEMPLATE}" ]] || die "missing ${HELPER_TEMPLATE} (run from a repository checkout)"
   fi
 }
 
-# ---------------------------------------------------------------------------
-# Uninstall
-# ---------------------------------------------------------------------------
 uninstall() {
   log_step "Uninstall cuemix-web"
 
@@ -159,16 +171,8 @@ uninstall() {
 
   run rm -f -- "${UDEV_RULE}" "${HELPER_PATH}"
   run udevadm control --reload-rules || log_warn "could not reload udev rules"
+  remove_old_nm_conf
 
-  if [[ -f "${NM_CONF}" ]]; then
-    run rm -f -- "${NM_CONF}"
-    if systemctl is-active --quiet NetworkManager 2>/dev/null; then
-      run systemctl reload NetworkManager || log_warn "could not reload NetworkManager"
-    fi
-  fi
-
-  # Remove the service user only if it still looks like the one this script
-  # creates (no login shell, no home directory).
   local passwd_line
   passwd_line="$(getent passwd "${SERVICE_USER}" || true)"
   if [[ -n "${passwd_line}" && "${passwd_line}" == *":/nonexistent:/usr/sbin/nologin" ]]; then
@@ -182,9 +186,6 @@ uninstall() {
   log_info "uninstall complete"
 }
 
-# ---------------------------------------------------------------------------
-# Platform detection
-# ---------------------------------------------------------------------------
 detect_target() {
   local machine
   machine="$(uname -m)"
@@ -209,8 +210,6 @@ use_deb() {
   command -v dpkg >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1
 }
 
-# detect_motu_iface : print the name of a MOTU (USB vendor 07fd) CDC-Ethernet
-# interface if one is present; return 1 otherwise.
 detect_motu_iface() {
   local dev name driver vendor
   for dev in /sys/class/net/*; do
@@ -227,9 +226,6 @@ detect_motu_iface() {
   return 1
 }
 
-# ---------------------------------------------------------------------------
-# Download and verify the release
-# ---------------------------------------------------------------------------
 resolve_tag() {
   local json=""
   if json="$(curl -fsSL -H 'Accept: application/vnd.github+json' "${RELEASE_API}" 2>/dev/null)"; then
@@ -246,7 +242,6 @@ resolve_tag() {
   log_info "latest release: ${TAG}"
 }
 
-# install_minisign : the release signature checker (cuemix-update needs it for every install).
 install_minisign() {
   command -v minisign >/dev/null 2>&1 && return 0
   log_info "installing minisign (release signature checks)"
@@ -264,7 +259,8 @@ install_minisign() {
 
 download_release() {
   log_step "Download and verify release ${TAG} (${TARGET})"
-  local asset base key
+  local asset base installed key
+  installed="$(installed_release "${INSTALL_DIR}/cuemix-web" "${UNIT_PATH}")"
   key="$(key_in_file "${PUBKEY_FILE}")"
   if use_deb; then
     asset="cuemix-web-${TAG}-${TARGET}.deb"
@@ -287,14 +283,34 @@ download_release() {
     (cd -- "${WORKDIR}" && sha256sum -c "${asset}.sha256")
   fi
   ASSET_NAME="${asset}"
+  check_release_age "${installed}"
 }
 
-# ---------------------------------------------------------------------------
-# Installation steps
-# ---------------------------------------------------------------------------
+check_release_age() {
+  local installed="$1" floor=""
+  [[ "${TAG}" == v* ]] || return 0
+  floor="$(host_floor "$(tr -d '[:space:]' <"${FLOOR_SRC}")" "${HOST_FLOOR_FILE}")"
+  if version_newer "${floor}" "${TAG}"; then
+    die "${TAG} is older than v${floor}, the oldest release with every security and serious bug fix; nothing was installed"
+  fi
+  if installed_is_newer "${installed}" "${TAG}"; then
+    local present=""
+    present="$(installed_release "${INSTALL_DIR}/cuemix-web" "")"
+    if [[ "${present}" == none || "${present}" == unreadable ]] || installed_is_newer "${installed}" "${present}"; then
+      die "the running cuemix-web ${installed} is newer than the latest release ${TAG} and than the one in ${INSTALL_DIR} (${present}); not downgrading"
+    fi
+    KEEP_INSTALLED="${installed}"
+    log_warn "installed cuemix-web ${installed} is newer than the latest release ${TAG}; keeping it"
+  fi
+}
+
 install_binary() {
   log_step "Install binary to ${INSTALL_DIR}"
   local src_bin
+  if [[ -n "${KEEP_INSTALLED}" ]]; then
+    log_info "keeping cuemix-web ${KEEP_INSTALLED}"
+    return 0
+  fi
   run install -d -m 0755 "${INSTALL_DIR}"
   if use_deb; then
     run mkdir -p -- "${WORKDIR}/deb"
@@ -305,8 +321,6 @@ install_binary() {
     run tar -xzf "${WORKDIR}/${ASSET_NAME}" -C "${WORKDIR}/tar"
     src_bin="${WORKDIR}/tar/cuemix-web"
   fi
-  # The .deb payload is extracted rather than registered with dpkg, so the
-  # binary location matches the systemd unit and uninstall stays complete.
   run install -m 0755 -- "${src_bin}" "${INSTALL_DIR}/cuemix-web"
 }
 
@@ -366,16 +380,7 @@ install_motu_link() {
   local helper_src="${WORKDIR}/motu-linklocal" rule_src="${WORKDIR}/99-motu-mk5.rules"
   local changed=0
 
-  cat > "${helper_src}" <<'HELPER'
-#!/bin/sh
-# Installed by cuemix-web deploy/linux-setup.sh. Called by udev with the MOTU
-# CDC-Ethernet interface name: bring the link up and give it its link-local address.
-set -eu
-IF="$1"
-ip link set "$IF" up
-ip addr replace "@ADDR@" dev "$IF"
-HELPER
-  sed -i "s|@ADDR@|${MOTU_IFACE_IP}|" "${helper_src}"
+  sed "s|@ADDR@|${MOTU_IFACE_IP}|" "${HELPER_TEMPLATE}" > "${helper_src}"
   sed "s|@HELPER@|${HELPER_PATH}|" "${UDEV_TEMPLATE}" > "${rule_src}"
 
   install_if_changed "${helper_src}" "${HELPER_PATH}" 0755 && changed=1 || true
@@ -386,24 +391,11 @@ HELPER
   fi
 }
 
-configure_network_manager() {
-  if ! command -v nmcli >/dev/null 2>&1; then
-    return 0
-  fi
-  log_step "NetworkManager exception for the MOTU link"
-  local src="${WORKDIR}/99-cuemix-motu.conf"
-  cat > "${src}" <<'NMCONF'
-# Managed by cuemix-web deploy/linux-setup.sh. NetworkManager must not
-# reconfigure the MOTU CDC-Ethernet link: its link-local address is set by udev.
-# Note: this applies to every cdc_ether (USB Ethernet) device on the machine.
-[keyfile]
-unmanaged-devices=driver:cdc_ether
-NMCONF
-  run install -d -m 0755 -- "$(dirname -- "${NM_CONF}")"
-  if install_if_changed "${src}" "${NM_CONF}" 0644; then
-    if systemctl is-active --quiet NetworkManager 2>/dev/null; then
-      run systemctl reload NetworkManager || log_warn "could not reload NetworkManager"
-    fi
+remove_old_nm_conf() {
+  [[ -f "${OLD_NM_CONF}" ]] || return 0
+  run rm -f -- "${OLD_NM_CONF}"
+  if systemctl is-active --quiet NetworkManager 2>/dev/null; then
+    run systemctl reload NetworkManager || log_warn "could not reload NetworkManager"
   fi
 }
 
@@ -441,8 +433,6 @@ install_unit() {
   install_update_units
 }
 
-# install_update_units : hourly check timer + web-requested check and install (path units).
-# Only for the default binary location, which is what cuemix-update manages.
 install_update_units() {
   if [[ "${INSTALL_DIR}" != "/usr/local/bin" ]]; then
     log_warn "update units skipped: cuemix-update only manages /usr/local/bin/cuemix-web"
@@ -455,13 +445,12 @@ install_update_units() {
   done
   run systemctl daemon-reload
   run systemctl enable --now cuemix-update-check.timer cuemix-update-check-request.path cuemix-update-request.path
-  # First check now, so the UI knows the update status right away.
   run systemctl start --no-block cuemix-update-check.service || log_warn "first update check could not start"
 }
 
 print_summary() {
   log_step "Done"
-  log_info "binary:  ${INSTALL_DIR}/cuemix-web (${TAG}, ${TARGET})"
+  log_info "binary:  ${INSTALL_DIR}/cuemix-web (${KEEP_INSTALLED:-${TAG}}, ${TARGET})"
   log_info "config:  ${CONF_DIR}/config.toml"
   log_info "web UI:  http://<this-host>:${HTTP_BIND##*:}  (mDNS: http://$(hostname -s 2>/dev/null || echo this-host).local:${HTTP_BIND##*:})"
   log_info "status:  systemctl status cuemix-web    logs: journalctl -u cuemix-web -f"
@@ -479,6 +468,14 @@ main() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_warn "dry run: no changes will be made"
   fi
+
+  if [[ "${MOTU_LINK}" -eq 1 ]]; then
+    install_motu_link
+    remove_old_nm_conf
+    return 0
+  fi
+
+  refuse_package_install
 
   if [[ "${UNINSTALL}" -eq 1 ]]; then
     uninstall
@@ -508,7 +505,7 @@ main() {
   install_directories
   install_config
   install_motu_link
-  configure_network_manager
+  remove_old_nm_conf
   install_avahi
   install_unit
   print_summary

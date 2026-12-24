@@ -18,6 +18,7 @@
 #![allow(dead_code)]
 
 pub mod osc;
+pub mod tmp;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

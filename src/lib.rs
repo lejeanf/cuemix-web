@@ -28,3 +28,7 @@ pub mod presets;
 pub mod state;
 pub mod web;
 pub mod zeroconf;
+
+#[cfg(test)]
+#[path = "../tests/support/tmp.rs"]
+mod test_tmp;

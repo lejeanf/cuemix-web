@@ -356,14 +356,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_token_file_is_created_once_private_and_kept() {
-        let dir = std::env::temp_dir().join(format!(
-            "cuemix-admin-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or_default()
-        ));
+        let dir = crate::test_tmp::test_dir("admin", "token");
         let path = dir.join("admin-token");
         let (first, created) = load_or_create(&path).await.unwrap();
         assert!(created);
@@ -382,5 +375,13 @@ mod tests {
             "a bad file is never replaced silently"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_token_file_is_an_error_not_a_missing_one() {
+        let dir = crate::test_tmp::test_dir("admin", "unreadable");
+        std::fs::create_dir_all(&*dir).unwrap();
+        assert!(read_token(&dir).await.is_err());
+        assert!(read_token(&dir.join("none")).await.unwrap().is_none());
     }
 }

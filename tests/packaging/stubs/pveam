@@ -1,0 +1,2 @@
+#!/bin/sh
+[ "$1" = list ] && echo "local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst 120MB"
