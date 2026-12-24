@@ -18,7 +18,7 @@ pub const INSTALL_HEADER: &str = "x-cuemix-update";
 pub(super) const MAX_BODY_BYTES: usize = 1024;
 const MAX_RELEASES: usize = 20;
 const MAX_TAG_BYTES: usize = 64;
-pub(super) const MIN_PIN_VERSION: &str = "1.0.0";
+pub(super) const MIN_PIN_VERSION: &str = "1.0.1";
 pub(super) const INSTALL_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
 const FEATURE_PIN: &str = "pin";
 const FEATURE_CHECK: &str = "check";
@@ -780,10 +780,10 @@ mod tests {
 
         let hostile = json!({
             "features": ["pin"],
-            "latest_stable": "v1.0.0; reboot",
+            "latest_stable": "v1.0.1; reboot",
             "latest_pre": 5,
             "releases": [
-                {"tag": "v1.0.0", "published_at": "<script>"},
+                {"tag": "v1.0.1", "published_at": "<script>"},
                 {"tag": "latest"},
                 {"tag": "v2.0.0-x", "prerelease": false},
                 "junk",
@@ -799,7 +799,7 @@ mod tests {
             "a hyphenated tag is a pre-release"
         );
 
-        let many: Vec<Value> = (0..40)
+        let many: Vec<Value> = (1..41)
             .map(|i| json!({"tag": format!("v1.0.{i}"), "prerelease": false}))
             .collect();
         assert_eq!(
@@ -966,25 +966,30 @@ mod tests {
             "features": ["pin"], "latest_stable": "v9.0.0",
             "releases": [
                 {"tag": "v9.0.0", "prerelease": false},
+                {"tag": "v1.0.2", "prerelease": false},
                 {"tag": "v1.0.1", "prerelease": false},
                 {"tag": "v1.0.0", "prerelease": false},
                 {"tag": "v0.99.0", "prerelease": false},
                 {"tag": "v0.7.2", "prerelease": false},
+                {"tag": "v1.0.1-rc.1", "prerelease": true},
                 {"tag": "v1.0.0-rc.1", "prerelease": true},
             ],
         });
         let tags: Vec<String> = view(&status).releases.into_iter().map(|r| r.tag).collect();
-        assert_eq!(tags, vec!["v9.0.0", "v1.0.1", "v1.0.0"]);
+        assert_eq!(tags, vec!["v9.0.0", "v1.0.2", "v1.0.1"]);
         let (cfg, _dir) = setup("floor", Some(status.to_string())).await;
-        assert_eq!(status_json(&cfg).await["min_version"], "v1.0.0");
-        for old in ["v0.99.0", "v0.7.2", "v1.0.0-rc.1"] {
+        assert_eq!(status_json(&cfg).await["min_version"], "v1.0.1");
+        for old in ["v1.0.0", "v0.99.0", "v0.7.2", "v1.0.0-rc.1", "v1.0.1-rc.1"] {
             let body = format!(r#"{{"version":"{old}"}}"#);
             let (code, msg) = request_install(&cfg, body.as_bytes()).await;
             assert_eq!(code, StatusCode::BAD_REQUEST, "{old}");
-            assert!(msg.contains("older than v1.0.0"), "{msg}");
+            assert!(msg.contains("older than v1.0.1"), "{msg}");
             assert!(!cfg.update.request_file.exists());
         }
-        let (code, _) = request_install(&cfg, br#"{"version":"v1.0.1"}"#).await;
+        let (code, msg) = request_install(&cfg, br#"{"version":"v1.0.1"}"#).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        assert!(msg.contains("already installed"), "{msg}");
+        let (code, _) = request_install(&cfg, br#"{"version":"v1.0.2"}"#).await;
         assert_eq!(code, StatusCode::ACCEPTED);
     }
 
@@ -1005,9 +1010,14 @@ mod tests {
         let (code, msg) = request_install(&cfg, br#"{"version":"v1.1.1"}"#).await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{msg}");
         assert!(msg.contains("older than v1.2.0"), "{msg}");
-        for bad in [json!("v0.5.0"), json!("1.2.0; x"), json!(1)] {
+        for bad in [
+            json!("v0.5.0"),
+            json!("v1.0.0"),
+            json!("1.2.0; x"),
+            json!(1),
+        ] {
             status["min_version"] = bad;
-            assert_eq!(floor(&status), MIN_PIN_VERSION);
+            assert_eq!(floor(&status), "1.0.1");
         }
     }
 

@@ -100,8 +100,9 @@ releases were signed by an earlier key; from 1.x, the only way back to 0.x is th
 - The `sign` job signs `min-version` with the tag in its trusted comment
   (`cuemix-web min-version vX.Y.Z`) and checks every signature before anything is published.
 - An update never replaces `/usr/local/sbin/cuemix-update`. A host needs the updater of 0.10.1
-  or later to install 1.0.0, and the updater of 1.0.0 for the 1.0.0 floor; README, *Updating*,
-  has the command per host.
+  or later to install 1.x releases. The floor is 1.0.1: built into the updater of 1.0.1, read
+  from the signed `min-version` by the updater of 1.0.0, unknown to older ones; README,
+  *Updating*, has the refresh command per host.
 - `tests/packaging/run.sh` needs Docker, `cargo-deb` and a static x86_64 musl binary in
   `PACKAGE_BINARY`. `linux-setup.sh`, `proxmox-setup.sh` and the `.deb` run in a privileged
   Debian 12 container with systemd; `pct`, `pveam`, `pvesm`, `pveversion` and `ifreload` are

@@ -61,9 +61,9 @@ Options:
   --refresh-updater
                   Only reinstall cuemix-update and the update units of this
                   checkout, reload systemd and run a release check. Touches
-                  nothing else. Needed once per host after 0.10.1, so that it
-                  accepts the release key of 1.0.0 (an update replaces the
-                  binary, never these root-side files).
+                  nothing else. Needed once per host after 1.0.1, so that it
+                  gets the 1.0.1 floor and updater fixes (an update replaces
+                  the binary, never these root-side files).
   --motu-link     Only give the MOTU link its 169.254 address (udev rule and
                   helper), for a Docker host.
   -u, --uninstall Remove the service, binary, udev rule, helper and user.

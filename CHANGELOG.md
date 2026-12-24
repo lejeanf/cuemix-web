@@ -12,24 +12,36 @@ need attention. Preset files carry `schema_version`; see
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-24
+
 ### Security
 - Automatic discovery only takes a device reached through the MOTU interface
   (`[network] motu_interface`; when empty or absent, any interface but the default route's), so a
-  device on the LAN cannot pose as the interface.
+  device on the LAN cannot pose as the interface. Discovered addresses must be link-local
+  (`169.254.x.x`); `[motu] ip` still accepts any address.
 - The updater publishes its status files by rename, and checks release signatures as root rather
   than as the shared `nobody` account.
 - The Docker image is published only after the release is signed and published, behind the
   `release` approval.
 - The highest signed version floor a host has checked is remembered on it, and applies when a
   later answer carries a lower one or none.
+- Clients that stop sending a request or stop reading a response are disconnected, so they can no
+  longer use up every connection and lock other devices out.
+- A device posing as the interface on the network can no longer exhaust the server's memory.
 - `proxmox-setup.sh` no longer builds the unsigned `main` branch by itself when no release is
   found: it stops, and builds only with `--from-source`.
 
 ### Changed
+- **Version floor raised to 1.0.1.** The web UI and `cuemix-update` no longer install 1.0.0.
+  `cuemix-update --rollback` still restores the kept binary, 1.0.0 included, and a root shell can
+  force it with `--version v1.0.0 --force`. An updater of 1.0.0 learns the floor from the signed
+  `min-version`; one of 0.11.0 or older keeps its own until refreshed.
 - Without `--version`, `cuemix-update` installs only a newer version, and `--pre` takes the highest
   one rather than the first listed. The setup scripts refuse a release below the floor and keep an
-  installed version newer than the latest release. Refresh the updater once per host
-  (`proxmox-setup.sh --update`, or `linux-setup.sh --refresh-updater`) to get this.
+  installed version newer than the latest release.
+- Updating the app does not replace `cuemix-update`: refresh it once per host
+  (`proxmox-setup.sh --update`, or `linux-setup.sh --refresh-updater`) to get the updater changes
+  of this release.
 - NetworkManager is told to leave the MOTU link alone by the udev rule (vendor `07fd`), no longer
   by a setting covering every `cdc_ether` device; `linux-setup.sh` removes the old file.
 
@@ -38,10 +50,11 @@ need attention. Preset files carry `schema_version`; see
 - `cuemix-update` no longer downgrades when the installed binary does not report its version but
   the running service reports a newer one.
 - `linux-setup.sh` refuses a held `.deb` install, and `--motu-link` with `--uninstall` or
-  `--refresh-updater`. `proxmox-setup.sh` no longer points the service at an older binary.
+  `--refresh-updater`.
+- `linux-setup.sh` and `proxmox-setup.sh` no longer point the service at an older binary, such
+  as one left in a changed `INSTALL_DIR`.
 - The `.deb` installs and upgrades when a directory sits at a status or request path.
 - Docker: presets and labels can be saved (the data volume belongs to the server's user).
-- `linux-setup.sh` no longer points the service at an older binary found in a changed `INSTALL_DIR`.
 - The **Version** tab has the check-for-updates button, so phones in the Simple view can
   check now.
 - On phones in the Advanced view, the bottom **⋯** button also shows the version, the update
@@ -52,16 +65,14 @@ need attention. Preset files carry `schema_version`; see
   refused instead of being shown as applied. Presets need no change.
 - Updates work when root runs with `umask 077`, the health check follows `[network] http_bind`, and
   a directory planted at an update request or result file no longer blocks updates.
-- Clients that stop sending a request or stop reading a response are disconnected, so they can no
-  longer use up every connection and lock other devices out.
-- A device posing as the interface on the network can no longer exhaust the server's memory.
 - The fader conversions treat an infinite value as silence, never as full level.
-  Automatic discovery now only accepts link-local (`169.254.x.x`) addresses; `[motu] ip` still
-  accepts any address.
 
 ### Added
 - The `.deb` sets up the service, its user and the MOTU link rule.
 - `linux-setup.sh --motu-link` sets up only the MOTU link address, for Docker hosts.
+
+Compatibility: presets need no change. `config.toml` needs none either, unless automatic discovery
+relied on the default route's interface or on a non-link-local address: then set `[motu] ip`.
 
 ## [1.0.0] - 2026-12-23
 
