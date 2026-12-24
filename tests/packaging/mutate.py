@@ -40,6 +40,50 @@ MUTATIONS = {
         'ip addr replace "@ADDR@" dev "$IF"\n',
         "",
     ),
+    "deb-nm-takes-the-link": (
+        "deb",
+        "NetworkManager leaves the MOTU link alone",
+        "deploy/99-motu-mk5.rules.template",
+        'ENV{NM_UNMANAGED}="1"',
+        'ENV{NM_UNMANAGED}="0"',
+    ),
+    "deb-nm-takes-every-link": (
+        "deb",
+        "no NetworkManager setting takes every cdc_ether device",
+        "deploy/deb/postinst",
+        "systemctl enable cuemix-web.service\n",
+        "mkdir -p /etc/NetworkManager/conf.d\n"
+        "printf 'unmanaged-devices=driver:cdc_ether\\n' >/etc/NetworkManager/conf.d/all.conf\n"
+        "systemctl enable cuemix-web.service\n",
+    ),
+    "deb-held-package-overwritten": (
+        "deb",
+        "linux-setup.sh refuses a held .deb install",
+        "deploy/linux-setup.sh",
+        '!= *" ok installed" ]]',
+        '!= "install ok installed" ]]',
+    ),
+    "deb-cleanup-stops-at-a-directory": (
+        "deb",
+        "dpkg installs over a planted request directory",
+        "deploy/deb/postinst",
+        "rm -rf --one-file-system -- /var/lib/cuemix-web/update-status.json",
+        "rm -f /var/lib/cuemix-web/update-status.json",
+    ),
+    "linux-old-nm-setting-kept": (
+        "linux",
+        "an earlier NetworkManager exception is removed",
+        "deploy/linux-setup.sh",
+        'run rm -f -- "${OLD_NM_CONF}"',
+        ':',
+    ),
+    "linux-publish-across-mounts": (
+        "linux",
+        "the status file is renamed into place",
+        "deploy/cuemix-update.sh",
+        'tmp="${dest_dir}/.publish.$$.${RANDOM}${RANDOM}"',
+        'tmp="${PRIVATE_DIR}/publish.$$.${RANDOM}${RANDOM}"',
+    ),
     "linux-state-owned-by-root": (
         "linux",
         SAVED,

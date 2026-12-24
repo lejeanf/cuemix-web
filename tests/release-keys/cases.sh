@@ -325,6 +325,51 @@ group_installed() {
   rm -f -- /usr/local/bin/cuemix-web
   update_to v1.0.1
   expect "no installed binary: the updater installs nothing" "${RC}/$(installed)" 1/none
+
+  unreadable_beside_running_service
+  minisign_uid
+}
+
+unreadable_beside_running_service() {
+  local health="" label="installed version unreadable, the service reports 1.2.0"
+  latest v1.0.1
+  python3 /opt/fake-github.py --health-only &
+  health=$!
+  sleep 1
+  host unreadable "${CURRENT}"
+  printf '{"status":"ok","version":"1.2.0"}' >/run/health.json
+  attempt "${HELPER}"
+  expect "${label}: 1.0.1 is not installed" "${RC}/$(installed)" 0/unreadable
+  : >"${REQUEST}"
+  run_request
+  expect "${label}: an empty web request installs nothing" "$(result_code)/$(installed)" 0/unreadable
+  update_to v1.0.1
+  expect_installed "${label}: --version still installs" 1.0.1
+  host unreadable "${CURRENT}"
+  printf '{"status":"ok","version":"1.2.0"}' >/run/health.json
+  attempt "${HELPER}" --force
+  expect_installed "${label}: --force still installs" 1.0.1
+  host unreadable "${CURRENT}"
+  # shellcheck disable=SC2016
+  printf '{"status":"ok","version":"a[$(touch /run/injected)]"}' >/run/health.json
+  attempt "${HELPER}"
+  expect "a health answer that is not a version is ignored" \
+    "${RC}/$(installed)/$([[ -e /run/injected ]] && echo run || echo inert)" 0/1.0.1/inert
+  kill "${health}"
+}
+
+minisign_uid() {
+  host 1.0.0 "${CURRENT}"
+  mv -- /usr/bin/minisign /usr/bin/minisign.real
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\nid -u >>/tmp/minisign-uids\nexec /usr/bin/minisign.real "$@"\n' >/usr/bin/minisign
+  chmod 0755 /usr/bin/minisign
+  rm -f -- /tmp/minisign-uids
+  : >/tmp/minisign-uids
+  chmod 0666 /tmp/minisign-uids
+  update_to v1.0.1
+  expect "the updater checks signatures as root" "${RC}/$(sort -u /tmp/minisign-uids | tr '\n' ' ')" "0/0 "
+  mv -f -- /usr/bin/minisign.real /usr/bin/minisign
 }
 
 floor_case() {
@@ -537,6 +582,27 @@ group_hostside() {
   check_status
   expect "planted directory at the check request is removed" \
     "$([[ -e /var/lib/cuemix-web/update-check-request ]] && echo left || echo gone)" gone
+
+  planted_temporary
+}
+
+planted_temporary() {
+  host 1.0.0 "${CURRENT}"
+  printf 'untouched\n' >/run/victim
+  # shellcheck disable=SC2016
+  attempt bash -c '
+    source "$1"
+    RANDOM=7
+    ln -s /run/victim "/var/lib/cuemix-web/.publish.$$.${RANDOM}${RANDOM}"
+    RANDOM=7
+    atomic_publish "$2" planted' _ "${CURRENT}" "${RESULT}"
+  expect "a symlink planted at the temporary name is not written through" \
+    "$(cat /run/victim)/$([[ -e "${RESULT}" ]] && echo published || echo refused)" untouched/refused
+  # shellcheck disable=SC2016
+  attempt bash -c 'source "$1"; atomic_publish "$2" published' _ "${CURRENT}" "${RESULT}"
+  expect "a published file is a world-readable regular file with no temporary left" \
+    "$(cat "${RESULT}")/$(stat -c '%F %a' "${RESULT}")/$(find /var/lib/cuemix-web -name '.publish.*' -type f | wc -l)" \
+    "published/regular file 644/0"
 }
 
 same_helper() { cmp -s "${CURRENT}" "${HELPER}" && echo same; }
@@ -691,6 +757,34 @@ group_linux() {
   expect "linux_install to an INSTALL_DIR holding an older binary than the running one: refused" \
     "$([[ "${RC}" -ne 0 ]] && echo refused)/$(grep -c 'not downgrading' <<<"${OUT}")/$(grep -c '^ExecStart=/usr/local/bin/' /etc/systemd/system/cuemix-web.service)" refused/1/1
   rm -rf -- /opt/elsewhere
+  motu_link_alone
+}
+
+motu_link_alone() {
+  local option="" rule=/etc/udev/rules.d/99-motu-mk5.rules
+  checkout fresh
+  for option in --uninstall --refresh-updater; do
+    host 1.0.0 ""
+    rm -f -- "${rule}"
+    attempt /run/checkout/fresh/deploy/linux-setup.sh --motu-link "${option}"
+    expect "--motu-link ${option} is refused" \
+      "${RC}/$([[ -e "${rule}" ]] && echo installed || echo nothing)/$(installed)" 2/nothing/1.0.0
+  done
+}
+
+older_binary_beside_running_service() {
+  local unit=/etc/systemd/system/cuemix-web.service
+  checkout fresh
+  latest v1.0.0
+  host 1.0.0 ""
+  mkdir -p /opt/elsewhere
+  printf '#!/bin/sh\necho "cuemix-web 1.2.0"\n' >/opt/elsewhere/cuemix-web
+  chmod 0755 /opt/elsewhere/cuemix-web
+  printf '[Service]\nExecStart=/opt/elsewhere/cuemix-web --config /etc/cuemix-web/config.toml\n' >"${unit}"
+  attempt proxmox_install
+  expect "proxmox_install with an older ${BIN} beside a newer running service: refused" \
+    "$([[ "${RC}" -ne 0 ]] && echo refused)/$(grep -c 'not downgrading' <<<"${OUT}")/$(grep -c '^ExecStart=/opt/elsewhere/' "${unit}")" refused/1/1
+  rm -rf -- /opt/elsewhere "${unit}"
 }
 
 source_builds() {
@@ -710,6 +804,7 @@ group_proxmox() {
   floors_and_downgrades proxmox_install
   installs proxmox_install
   reads_installed_unprivileged proxmox_install
+  older_binary_beside_running_service
   source_builds
 }
 

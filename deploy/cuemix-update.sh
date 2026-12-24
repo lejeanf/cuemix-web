@@ -228,7 +228,7 @@ require_root() {
 
 require_commands() {
   local cmd
-  for cmd in curl sha256sum tar install mv systemctl flock timeout mktemp awk head tr wc; do
+  for cmd in curl sha256sum tar install mv systemctl flock timeout mktemp awk head tr wc dd; do
     command -v "${cmd}" >/dev/null 2>&1 || die "required command not found: ${cmd}"
   done
 }
@@ -299,6 +299,16 @@ health_url() {
   printf 'http://%s:%s/api/health' "${host}" "${port}"
 }
 
+running_version() {
+  local body="" version_re='"version"[[:space:]]*:[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)"'
+  body="$(curl -gfsS --max-time 3 "$(health_url)" 2>/dev/null || true)"
+  if [[ "${body}" =~ ${version_re} ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf 'unreadable'
+  fi
+}
+
 config_channel() {
   local line="" ch=""
   if [[ -r "${CONF_FILE}" ]]; then
@@ -351,14 +361,14 @@ remove_planted_directory() {
 
 atomic_publish() {
   local file="$1" text="$2" tmp="" dest_dir=""
-  private_dir
-  remove_planted_directory "${file}"
   dest_dir="$(dirname -- "${file}")"
-  if [[ "$(stat -c %d -- "${PRIVATE_DIR}")" != "$(stat -c %d -- "${dest_dir}")" ]]; then
-    die "${PRIVATE_DIR} and ${dest_dir} are on different filesystems; cannot publish ${file} safely"
+  [[ "${dest_dir}" != "${PRIVATE_DIR}" ]] || private_dir
+  remove_planted_directory "${file}"
+  tmp="${dest_dir}/.publish.$$.${RANDOM}${RANDOM}"
+  if ! printf '%s\n' "${text}" | dd of="${tmp}" conv=excl status=none; then
+    die "cannot create a temporary file for ${file}"
   fi
-  tmp="$(mktemp "${PRIVATE_DIR}/publish.XXXXXX")" || die "cannot create a temporary file in ${PRIVATE_DIR}"
-  if ! { printf '%s\n' "${text}" >"${tmp}" && chmod 0644 -- "${tmp}" && mv -fT -- "${tmp}" "${file}"; }; then
+  if ! mv -fT -- "${tmp}" "${file}"; then
     rm -f -- "${tmp}"
     die "cannot publish ${file}"
   fi
@@ -503,7 +513,7 @@ verify_signature() {
   [[ -n "${keys}" ]] || { log_err "this cuemix-update has no valid release signing key, so ${version} cannot be checked (README, Updating)"; return 1; }
   command -v minisign >/dev/null 2>&1 || { log_err "minisign is not installed (apt-get install minisign)"; return 1; }
   while IFS= read -r key; do
-    comment="$(unprivileged minisign -V -P "${key}" -m "${file}" -x "${file}.minisig" -Q 2>/dev/null </dev/null)" || continue
+    comment="$(minisign -V -P "${key}" -m "${file}" -x "${file}.minisig" -Q 2>/dev/null </dev/null)" || continue
     if [[ "${comment}" == "cuemix-web ${name}" ]]; then
       return 0
     fi
@@ -827,15 +837,19 @@ do_rollback() {
 }
 
 do_update() {
-  local current="" tarball=""
+  local current="" newest="" tarball=""
   [[ -e "${BIN}" || -L "${BIN}" ]] || die "cuemix-web is not installed at ${BIN}; run deploy/linux-setup.sh first"
   read_installed
   current="${INSTALLED}"
   resolve_target
   log_info "installed: ${current}   available: ${VERSION} (${TAG})"
   effective_floor
-  if [[ "${PIN_SET}" -eq 0 && "${current}" != "unreadable" ]] && version_newer "${current}" "${VERSION}"; then
-    log_info "cuemix-web ${current} is newer than ${VERSION}; nothing to do (--version installs an older release)"
+  newest="${current}"
+  if [[ "${newest}" == "unreadable" && "${FORCE}" -eq 0 ]]; then
+    newest="$(running_version)"
+  fi
+  if [[ "${PIN_SET}" -eq 0 && "${newest}" != "unreadable" ]] && version_newer "${newest}" "${VERSION}"; then
+    log_info "cuemix-web ${newest} is newer than ${VERSION}; nothing to do (--version installs an older release)"
     exit 0
   fi
   if ! version_at_least "${TAG}" "${FLOOR}"; then

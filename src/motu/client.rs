@@ -31,6 +31,7 @@ pub enum ConnectionStatus {
 
 pub const DEFAULT_SYNC_WINDOW: Duration = Duration::from_millis(500);
 pub const SYNC_MAX: Duration = Duration::from_secs(5);
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const METERS_PROP_ID: u16 = 6000;
 pub const PATCH_PROP_ID: u16 = 5010;
 const PATCH_MAX: usize = 256;
@@ -116,6 +117,7 @@ pub struct ClientConfig {
     pub throttle_interval: Duration,
     pub demo_fallback: bool,
     pub sync_window: Duration,
+    pub idle_timeout: Duration,
 }
 
 impl ClientConfig {
@@ -129,6 +131,7 @@ impl ClientConfig {
             throttle_interval: cfg.throttle_interval(),
             demo_fallback: cfg.engine.offline_demo_fallback,
             sync_window: DEFAULT_SYNC_WINDOW,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
         }
     }
 }
@@ -441,6 +444,8 @@ async fn session_inner<C: PropCodec>(
     let mut throttle = Throttle::new(cfg.throttle_interval);
     let mut pacer = Pacer::new();
     let mut last_meter: Option<Instant> = None;
+    let mut idle_deadline = Instant::now() + cfg.idle_timeout;
+    let mut pinged = false;
     loop {
         let throttle_deadline = throttle.next_deadline();
         let pacer_deadline = pacer.next_deadline(Instant::now());
@@ -458,6 +463,18 @@ async fn session_inner<C: PropCodec>(
         };
         tokio::select! {
             () = shutdown.wait() => return SessionEnd::Stop,
+            () = sleep_until(idle_deadline) => {
+                if pinged {
+                    tracing::warn!("nothing received from the MOTU, dropping the link");
+                    return SessionEnd::Lost;
+                }
+                pinged = true;
+                idle_deadline = Instant::now() + cfg.idle_timeout;
+                if let Err(e) = ws.send(Message::Ping(Vec::new().into())).await {
+                    tracing::warn!(error = %e, "send to MOTU failed");
+                    return SessionEnd::Lost;
+                }
+            }
             () = throttle_due => {
                 for param in throttle.flush_due(Instant::now()) {
                     pacer.push(param);
@@ -481,7 +498,10 @@ async fn session_inner<C: PropCodec>(
                     }
                 }
             },
-            msg = ws.next() => match msg {
+            msg = ws.next() => match msg.inspect(|_| {
+                pinged = false;
+                idle_deadline = Instant::now() + cfg.idle_timeout;
+            }) {
                 Some(Ok(Message::Binary(bytes))) => {
                     if let Some(raw) = meter_payload(&bytes) {
                         let now = Instant::now();

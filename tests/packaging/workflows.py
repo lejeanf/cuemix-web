@@ -28,6 +28,12 @@ def problems(flows):
         if pushes and job.get("environment") != "release":
             found.append(f"release.yml: {name} can push packages without the release environment")
 
+    if release.get("sign", {}).get("environment") != "release":
+        found.append("release.yml: sign is not behind the release environment")
+
+    if "ci-ok" not in as_list(ci.get("release-tag", {}).get("needs")):
+        found.append("ci.yml: release-tag does not need CI passed")
+
     gate = ci["ci-ok"]
     for name in ci:
         if name not in ("ci-ok", "release-tag") and name not in as_list(gate.get("needs")):
@@ -50,6 +56,8 @@ MUTATIONS = {
     "security-not-required": lambda f: f["ci"]["jobs"]["ci-ok"]["needs"].remove("security"),
     "smoke-not-required": lambda f: f["ci"]["jobs"]["ci-ok"]["needs"].remove("smoke"),
     "install-not-smoked": lambda f: f["ci"]["jobs"]["smoke"]["strategy"]["matrix"]["install"].remove("deb"),
+    "tag-before-ci-passed": lambda f: f["ci"]["jobs"]["release-tag"].pop("needs"),
+    "signing-without-approval": lambda f: f["release"]["jobs"]["sign"].pop("environment", None),
 }
 
 def main():
