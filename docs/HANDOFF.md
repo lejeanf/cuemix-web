@@ -1,9 +1,11 @@
 # Handoff Document — `cuemix-web` (MOTU UltraLite-mk5 Web & OSC Control Bridge)
 
+> **Document historique.** Spécification d'origine du projet, non tenue à jour. L'état actuel est décrit dans le [README](../README.md) et [ARCHITECTURE.md](ARCHITECTURE.md).
+
 **Version du Document :** `12.0.0-UNIVERSAL-EDITION`  
 **Statut :** Verrouillé & Prêt pour Exécution Multi-Agents  
 **Dépôt GitHub :** `https://github.com/lejeanf/cuemix-web`  
-**Licence recommandée :** MIT ou Apache-2.0  
+**Licence :** MIT  
 
 ---
 
