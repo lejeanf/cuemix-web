@@ -69,5 +69,4 @@ assets = [
     ["target/deb-assets/cuemix-web.service", "usr/lib/systemd/system/cuemix-web.service", "644"],
     ["target/deb-assets/99-motu-mk5.rules", "usr/lib/udev/rules.d/99-motu-mk5.rules", "644"],
     ["target/deb-assets/motu-linklocal", "usr/lib/cuemix-web/motu-linklocal", "755"],
-    ["deploy/99-cuemix-motu.conf", "usr/lib/NetworkManager/conf.d/99-cuemix-motu.conf", "644"],
 ]

@@ -379,11 +379,6 @@ HELPER
   sed -i "s|@BRIDGE@|${MOTU_BRIDGE}|" "${helper_src}"
 
   sed "s|@HELPER@|${HOST_HELPER}|" "${UDEV_TEMPLATE}" > "${rule_src}"
-  cat >> "${rule_src}" <<'NMRULE'
-
-ACTION!="remove", SUBSYSTEM=="net", ENV{ID_VENDOR_ID}=="07fd", ENV{ID_USB_DRIVER}=="cdc_ether", ENV{NM_UNMANAGED}="1"
-NMRULE
-
   cat > "${service_src}" <<SERVICE
 [Unit]
 Description=cuemix-web: keep the MOTU link on its isolated bridge
@@ -601,7 +596,11 @@ install_release() {
     die "${TAG} is older than v${floor}, the oldest release with every security and serious bug fix; nothing was installed"
   fi
   if installed_is_newer "${installed}" "${TAG}"; then
-    [[ -x "${BIN}" ]] || die "the running cuemix-web ${installed} is newer than the latest release ${TAG}; not downgrading"
+    local present=""
+    present="$(installed_release "${BIN}" "")"
+    if [[ "${present}" == none || "${present}" == unreadable ]] || installed_is_newer "${installed}" "${present}"; then
+      die "the running cuemix-web ${installed} is newer than the latest release ${TAG} and than ${BIN} (${present}); not downgrading"
+    fi
     warn "installed cuemix-web ${installed} is newer than the latest release ${TAG}; keeping it"
     return 0
   fi

@@ -101,7 +101,7 @@ network_manager_checks() {
   check "NetworkManager leaves the MOTU link alone" nm_unmanaged smoke0 07fd
   check "NetworkManager keeps other USB network devices" bash -c "$(declare -f nm_unmanaged); ! nm_unmanaged smoke1 0bda"
   check "no NetworkManager setting takes every cdc_ether device" \
-    bash -c '! grep -rs driver:cdc_ether /etc/NetworkManager /usr/lib/NetworkManager'
+    bash -c '! grep -rqs driver:cdc_ether /etc/NetworkManager /usr/lib/NetworkManager'
 }
 
 watch_state() {

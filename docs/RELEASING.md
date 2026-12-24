@@ -60,7 +60,7 @@ maintainer: the approval in step 3 is the single manual validation.
 | CI on every PR (`ci.yml`) | `scripts/check-release-keys.sh`: `deploy/minisign.pub` equals `MINISIGN_PUBKEY` in `deploy/cuemix-update.sh`, its key ID matches its key, no second key is left (`minisign-next.pub`, `MINISIGN_PUBKEY_NEXT`), and `accepted_keys` is the same in the updater and `deploy/lib/common.sh` |
 | CI on every PR (`ci.yml`) | `tests/release-keys/run.sh`: only the release key, under the exact file name, installs, in the updater and both setup scripts; the floor and its tag-bound `min-version`; `--mutants` breaks each rule and must see a check fail |
 | CI on every PR (`ci.yml`) | `tests/packaging/run.sh`: Docker, `.deb`, `linux-setup.sh` and `proxmox-setup.sh` each install, save a preset, restart and read it back; `--mutants` breaks each install and must see the named check fail |
-| CI on every PR (`ci.yml`) | `tests/packaging/workflows.py`: the Docker push needs `sign` and `publish` and the `release` environment; *CI passed* needs every job, security scans included |
+| CI on every PR (`ci.yml`) | `tests/packaging/workflows.py`: the Docker push needs `sign` and `publish` and the `release` environment; `sign` keeps that environment; the tag job needs *CI passed*, which needs every job, security scans included |
 | `release.yml` preflight | the same checks plus tag = version; refuses a tag that already has a GitHub Release |
 | `release.yml` sign | every signature verifies against `deploy/minisign.pub` with the trusted comment `cuemix-web <file name>` |
 | `release.yml` publish | refuses again if a release with that tag appeared while the run waited for approval |

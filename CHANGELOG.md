@@ -13,6 +13,11 @@ need attention. Preset files carry `schema_version`; see
 ## [Unreleased]
 
 ### Security
+- Automatic discovery only takes a device reached through the MOTU interface
+  (`[network] motu_interface`; when empty or absent, any interface but the default route's), so a
+  device on the LAN cannot pose as the interface.
+- The updater publishes its status files by rename, and checks release signatures as root rather
+  than as the shared `nobody` account.
 - The Docker image is published only after the release is signed and published, behind the
   `release` approval.
 - The highest signed version floor a host has checked is remembered on it, and applies when a
@@ -25,8 +30,16 @@ need attention. Preset files carry `schema_version`; see
   one rather than the first listed. The setup scripts refuse a release below the floor and keep an
   installed version newer than the latest release. Refresh the updater once per host
   (`proxmox-setup.sh --update`, or `linux-setup.sh --refresh-updater`) to get this.
+- NetworkManager is told to leave the MOTU link alone by the udev rule (vendor `07fd`), no longer
+  by a setting covering every `cdc_ether` device; `linux-setup.sh` removes the old file.
 
 ### Fixed
+- A MOTU that stops sending without closing the connection is shown as disconnected.
+- `cuemix-update` no longer downgrades when the installed binary does not report its version but
+  the running service reports a newer one.
+- `linux-setup.sh` refuses a held `.deb` install, and `--motu-link` with `--uninstall` or
+  `--refresh-updater`. `proxmox-setup.sh` no longer points the service at an older binary.
+- The `.deb` installs and upgrades when a directory sits at a status or request path.
 - Docker: presets and labels can be saved (the data volume belongs to the server's user).
 - `linux-setup.sh` no longer points the service at an older binary found in a changed `INSTALL_DIR`.
 - The **Version** tab has the check-for-updates button, so phones in the Simple view can

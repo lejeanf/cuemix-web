@@ -12,7 +12,6 @@ UPDATER_SRC="${SCRIPT_DIR}/cuemix-update.sh"
 PUBKEY_FILE="${SCRIPT_DIR}/minisign.pub"
 CONFIG_EXAMPLE="${REPO_DIR}/config.example.toml"
 HELPER_TEMPLATE="${SCRIPT_DIR}/motu-linklocal.sh"
-NM_SRC="${SCRIPT_DIR}/99-cuemix-motu.conf"
 FLOOR_SRC="${SCRIPT_DIR}/min-version"
 
 CONF_DIR="/etc/cuemix-web"
@@ -20,7 +19,7 @@ STATE_DIR="/var/lib/cuemix-web"
 UNIT_PATH="/etc/systemd/system/cuemix-web.service"
 UDEV_RULE="/etc/udev/rules.d/99-motu-mk5.rules"
 HELPER_PATH="/usr/local/sbin/cuemix-motu-linklocal"
-NM_CONF="/etc/NetworkManager/conf.d/99-cuemix-motu.conf"
+OLD_NM_CONF="/etc/NetworkManager/conf.d/99-cuemix-motu.conf"
 UPDATER_PATH="/usr/local/sbin/cuemix-update"
 
 RELEASE_API="https://api.github.com/repos/lejeanf/cuemix-web/releases/latest"
@@ -65,11 +64,11 @@ Options:
                   nothing else. Needed once per host after 0.10.1, so that it
                   accepts the release key of 1.0.0 (an update replaces the
                   binary, never these root-side files).
-  --motu-link     Only give the MOTU link its 169.254 address (udev rule,
-                  helper and NetworkManager exception), for a Docker host.
-  -u, --uninstall Remove the service, binary, udev rule, helper, user and the
-                  NetworkManager exception. /etc/cuemix-web and
-                  /var/lib/cuemix-web are kept. Packages are not removed.
+  --motu-link     Only give the MOTU link its 169.254 address (udev rule and
+                  helper), for a Docker host.
+  -u, --uninstall Remove the service, binary, udev rule, helper and user.
+                  /etc/cuemix-web and /var/lib/cuemix-web are kept. Packages
+                  are not removed.
   -h, --help      Show this help and exit.
 
 Settings are read from deploy/linux-setup.env when it exists (copy
@@ -92,6 +91,10 @@ parse_args() {
     esac
     shift
   done
+  if [[ "${MOTU_LINK}" -eq 1 && ( "${UNINSTALL}" -eq 1 || "${REFRESH_UPDATER}" -eq 1 ) ]]; then
+    log_err "--motu-link cannot be combined with --uninstall or --refresh-updater"
+    exit 2
+  fi
 }
 
 require_root() {
@@ -121,7 +124,7 @@ refuse_package_install() {
   local status=""
   command -v dpkg-query >/dev/null 2>&1 || return 0
   status="$(dpkg-query -W -f='${Status}' cuemix-web 2>/dev/null || true)"
-  [[ "${status}" != "install ok installed" ]] \
+  [[ "${status}" != *" ok installed" ]] \
     || die "cuemix-web is installed from the .deb: update it with dpkg, remove it with apt"
 }
 
@@ -131,7 +134,7 @@ require_commands() {
     for cmd in systemctl install udevadm ip; do
       command -v "${cmd}" >/dev/null 2>&1 || die "required command not found: ${cmd}"
     done
-    for cmd in "${UDEV_TEMPLATE}" "${HELPER_TEMPLATE}" "${NM_SRC}"; do
+    for cmd in "${UDEV_TEMPLATE}" "${HELPER_TEMPLATE}"; do
       [[ -f "${cmd}" ]] || die "missing ${cmd} (run from a repository checkout)"
     done
     return 0
@@ -150,7 +153,6 @@ require_commands() {
     [[ -f "${PUBKEY_FILE}" ]] || die "missing ${PUBKEY_FILE} (run from a repository checkout)"
     [[ -f "${FLOOR_SRC}" ]] || die "missing ${FLOOR_SRC} (run from a repository checkout)"
     [[ -f "${HELPER_TEMPLATE}" ]] || die "missing ${HELPER_TEMPLATE} (run from a repository checkout)"
-    [[ -f "${NM_SRC}" ]] || die "missing ${NM_SRC} (run from a repository checkout)"
   fi
 }
 
@@ -169,13 +171,7 @@ uninstall() {
 
   run rm -f -- "${UDEV_RULE}" "${HELPER_PATH}"
   run udevadm control --reload-rules || log_warn "could not reload udev rules"
-
-  if [[ -f "${NM_CONF}" ]]; then
-    run rm -f -- "${NM_CONF}"
-    if systemctl is-active --quiet NetworkManager 2>/dev/null; then
-      run systemctl reload NetworkManager || log_warn "could not reload NetworkManager"
-    fi
-  fi
+  remove_old_nm_conf
 
   local passwd_line
   passwd_line="$(getent passwd "${SERVICE_USER}" || true)"
@@ -395,16 +391,11 @@ install_motu_link() {
   fi
 }
 
-configure_network_manager() {
-  if ! command -v nmcli >/dev/null 2>&1; then
-    return 0
-  fi
-  log_step "NetworkManager exception for the MOTU link"
-  run install -d -m 0755 -- "$(dirname -- "${NM_CONF}")"
-  if install_if_changed "${NM_SRC}" "${NM_CONF}" 0644; then
-    if systemctl is-active --quiet NetworkManager 2>/dev/null; then
-      run systemctl reload NetworkManager || log_warn "could not reload NetworkManager"
-    fi
+remove_old_nm_conf() {
+  [[ -f "${OLD_NM_CONF}" ]] || return 0
+  run rm -f -- "${OLD_NM_CONF}"
+  if systemctl is-active --quiet NetworkManager 2>/dev/null; then
+    run systemctl reload NetworkManager || log_warn "could not reload NetworkManager"
   fi
 }
 
@@ -480,7 +471,7 @@ main() {
 
   if [[ "${MOTU_LINK}" -eq 1 ]]; then
     install_motu_link
-    configure_network_manager
+    remove_old_nm_conf
     return 0
   fi
 
@@ -514,7 +505,7 @@ main() {
   install_directories
   install_config
   install_motu_link
-  configure_network_manager
+  remove_old_nm_conf
   install_avahi
   install_unit
   print_summary

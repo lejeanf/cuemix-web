@@ -23,7 +23,7 @@ MUTATIONS = {
     "updater-floor-memory-ignored": (UPDATER, '    floor="${raw}"\n  fi\n  printf', '    :\n  fi\n  printf'),
     "updater-floor-memory-lowered": (UPDATER, 'version_at_least "v${raw}" "${known}"', 'version_at_least "v${raw}" "${MIN_VERSION}"'),
     "updater-dry-run-remembers": (UPDATER, ' && "${DRY_RUN}" -eq 0 ]]; then\n      atomic_publish', ' ]]; then\n      DRY_RUN=0 atomic_publish'),
-    "updater-downgrades": (UPDATER, '"${current}" != "unreadable" ]] && version_newer "${current}" "${VERSION}"', '"${current}" != "unreadable" ]] && false'),
+    "updater-downgrades": (UPDATER, '"${newest}" != "unreadable" ]] && version_newer "${newest}" "${VERSION}"', '"${newest}" != "unreadable" ]] && false'),
     "updater-check-offers-older": (UPDATER, '|| version_newer "${VERSION}" "${current}"', '|| [[ "${VERSION}" != "${current}" ]]'),
     "updater-pre-takes-first": (UPDATER, 'if [[ -z "${best}" ]] || version_newer "${tag}" "${best}"; then', 'if [[ -z "${best}" ]]; then'),
     "updater-status-pre-takes-first": (UPDATER, 'if [[ -z "${LATEST_PRE}" ]] || version_newer "${tag}" "${LATEST_PRE}"; then', 'if [[ -z "${LATEST_PRE}" ]]; then'),
@@ -51,6 +51,11 @@ MUTATIONS = {
     "proxmox-floor-not-applied": ("deploy/proxmox-setup.sh", 'if version_newer "${floor}" "${TAG}"; then', 'if false; then'),
     "proxmox-umask-inherited": ("deploy/proxmox-setup.sh", "set -euo pipefail\numask 022\n\nSCRIPT", "set -euo pipefail\n\nSCRIPT"),
     "proxmox-source-without-flag": ("deploy/proxmox-setup.sh", '404) die "no release is published yet; re-run with --from-source to build unsigned code from main" ;;', '404) build_from_source; exit 0 ;;'),
+    "updater-publish-follows-planted-link": (UPDATER, ' conv=excl', ''),
+    "updater-signature-checked-as-nobody": (UPDATER, 'comment="$(minisign -V', 'comment="$(unprivileged minisign -V'),
+    "updater-unreadable-downgrades": (UPDATER, 'newest="$(running_version)"', 'newest="unreadable"'),
+    "linux-motu-link-combined": ("deploy/linux-setup.sh", 'if [[ "${MOTU_LINK}" -eq 1 && ( "${UNINSTALL}" -eq 1 || "${REFRESH_UPDATER}" -eq 1 ) ]]; then', 'if false; then'),
+    "proxmox-older-binary-kept": ("deploy/proxmox-setup.sh", 'if [[ "${present}" == none || "${present}" == unreadable ]] || installed_is_newer "${installed}" "${present}"; then', 'if [[ ! -x "${BIN}" ]]; then'),
     "proxmox-source-flag-ignored": ("deploy/proxmox-setup.sh", 'CUEMIX_FROM_SOURCE="${FROM_SOURCE}"', 'CUEMIX_FROM_SOURCE=0'),
 }
 
