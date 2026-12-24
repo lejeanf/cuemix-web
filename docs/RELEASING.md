@@ -92,7 +92,7 @@ version can never point at other code.
 ## Release keys
 
 `deploy/minisign.pub` (`0C1985ECA5045AF1`) signs every release from 1.0.0 on, and the
-updaters and setup scripts accept no other key (README, *Releases (maintainers)*). The 0.x
+updaters and setup scripts accept no other key (README, *Releases*). The 0.x
 releases were signed by an earlier key; from 1.x, the only way back to 0.x is the local
 `cuemix-update --rollback`.
 
@@ -124,6 +124,8 @@ releases were signed by an earlier key; from 1.x, the only way back to 0.x is th
 
 The `main` branch ruleset requires the status check **CI passed**, which covers every CI job.
 
-See the README, section *Releases (maintainers)*: the minisign key pair, the
-`release` environment (required reviewer, deployments limited to tags `v*`) and its two
-secrets. The workflow needs no other repository setting.
+1. Generate the key pair on your own machine, with a password: `minisign -G -p minisign.pub -s cuemix-release.key` (Debian 12 or Ubuntu 23.04 and newer: `apt install minisign`). Keep `cuemix-release.key` and its password offline as a backup.
+2. Commit `minisign.pub` as `deploy/minisign.pub` and put its second line in `MINISIGN_PUBKEY` in `deploy/cuemix-update.sh`. CI checks that both hold the same key (`scripts/check-release-keys.sh`).
+3. In GitHub: **Settings → Environments → New environment** `release`, add yourself as **required reviewer**, limit deployments to tags `v*`, and add two environment secrets: `MINISIGN_SECRET_KEY` (the whole content of `cuemix-release.key`) and `MINISIGN_PASSWORD`.
+
+The workflow needs no other repository setting. Changing the key needs a hand-over release, signed with the current key, whose updater also trusts the new one; every host then refreshes its updater (see [Updating](#updating)), since an installed updater only trusts the key it was installed with. A host rolled back to 0.x (`--rollback`, or a failed update) keeps its updater and installs 1.x releases again.
