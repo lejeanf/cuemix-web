@@ -616,7 +616,7 @@ pub(super) async fn check(
 mod tests {
     use super::*;
     use crate::config::Update;
-    use crate::presets::test_dir;
+    use crate::test_tmp::{test_dir, TestDir};
 
     fn cfg_in(dir: &Path) -> WebConfig {
         WebConfig {
@@ -654,7 +654,7 @@ mod tests {
         queue_install(cfg, &Cooldown::new(std::time::Duration::ZERO), body).await
     }
 
-    async fn setup(tag: &str, status: Option<String>) -> (WebConfig, PathBuf) {
+    async fn setup(tag: &str, status: Option<String>) -> (WebConfig, TestDir) {
         let dir = test_dir("upd", tag);
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let cfg = cfg_in(&dir);
@@ -687,7 +687,6 @@ mod tests {
             assert_eq!(v["code"], code);
             assert_eq!(v["outcome"], outcome, "{code}");
         }
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -714,7 +713,6 @@ mod tests {
         assert_eq!(read_result(&p).await.unwrap()["version"], Value::Null);
         tokio::fs::write(&p, "garbage").await.unwrap();
         assert!(read_result(&p).await.is_none());
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[test]
@@ -818,7 +816,7 @@ mod tests {
     #[tokio::test]
     async fn get_reports_releases_candidate_and_pinning() {
         let installed = env!("CARGO_PKG_VERSION");
-        let (cfg, dir) = setup("get", Some(status_text(installed, true))).await;
+        let (cfg, _dir) = setup("get", Some(status_text(installed, true))).await;
         let v = status_json(&cfg).await;
         assert_eq!(v["installed"], installed);
         assert_eq!(v["enabled"], true);
@@ -850,7 +848,6 @@ mod tests {
             .unwrap();
         let v = status_json(&cfg).await;
         assert_eq!(v["update_available"], false);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -861,7 +858,7 @@ mod tests {
             "checked_at": "2026-11-25T10:00:00Z"
         })
         .to_string();
-        let (cfg, dir) = setup("old", Some(old)).await;
+        let (cfg, _dir) = setup("old", Some(old)).await;
         let v = status_json(&cfg).await;
         assert_eq!(v["version_pinning"], false);
         assert_eq!(v["enabled"], true);
@@ -888,18 +885,16 @@ mod tests {
         assert_eq!(v["version_pinning"], false);
         let (code, _) = request_install(&cfg, b"").await;
         assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn a_new_status_without_the_pin_marker_refuses_a_version() {
-        let (cfg, dir) = setup("nopin", Some(status_text("0.6.0", false))).await;
+        let (cfg, _dir) = setup("nopin", Some(status_text("0.6.0", false))).await;
         let (code, msg) = request_install(&cfg, br#"{"version":"v8.8.8"}"#).await;
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{msg}");
         assert!(!cfg.update.request_file.exists());
         let (code, _) = request_install(&cfg, b"").await;
         assert_eq!(code, StatusCode::ACCEPTED);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -944,12 +939,11 @@ mod tests {
             left.push(e.file_name().to_string_lossy().into_owned());
         }
         assert!(left.iter().all(|n| !n.ends_with(".tmp")), "{left:?}");
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn no_body_means_the_newest_of_the_channel_and_an_empty_file() {
-        let (cfg, dir) = setup("empty", Some(status_text("0.6.0", true))).await;
+        let (cfg, _dir) = setup("empty", Some(status_text("0.6.0", true))).await;
         for body in [&b""[..], b"  \n", b"{}", br#"{"version":null}"#] {
             let (code, _) = request_install(&cfg, body).await;
             assert_eq!(code, StatusCode::ACCEPTED);
@@ -964,7 +958,6 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -982,7 +975,7 @@ mod tests {
         });
         let tags: Vec<String> = view(&status).releases.into_iter().map(|r| r.tag).collect();
         assert_eq!(tags, vec!["v9.0.0", "v1.0.1", "v1.0.0"]);
-        let (cfg, dir) = setup("floor", Some(status.to_string())).await;
+        let (cfg, _dir) = setup("floor", Some(status.to_string())).await;
         assert_eq!(status_json(&cfg).await["min_version"], "v1.0.0");
         for old in ["v0.99.0", "v0.7.2", "v1.0.0-rc.1"] {
             let body = format!(r#"{{"version":"{old}"}}"#);
@@ -993,7 +986,6 @@ mod tests {
         }
         let (code, _) = request_install(&cfg, br#"{"version":"v1.0.1"}"#).await;
         assert_eq!(code, StatusCode::ACCEPTED);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1008,7 +1000,7 @@ mod tests {
         });
         let tags: Vec<String> = view(&status).releases.into_iter().map(|r| r.tag).collect();
         assert_eq!(tags, vec!["v9.0.0", "v1.2.0"]);
-        let (cfg, dir) = setup("floor-up", Some(status.to_string())).await;
+        let (cfg, _dir) = setup("floor-up", Some(status.to_string())).await;
         assert_eq!(status_json(&cfg).await["min_version"], "v1.2.0");
         let (code, msg) = request_install(&cfg, br#"{"version":"v1.1.1"}"#).await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{msg}");
@@ -1017,20 +1009,18 @@ mod tests {
             status["min_version"] = bad;
             assert_eq!(floor(&status), MIN_PIN_VERSION);
         }
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn pinning_is_checked_before_the_list() {
-        let (cfg, dir) = setup("n4", Some(status_text("0.6.0", false))).await;
+        let (cfg, _dir) = setup("n4", Some(status_text("0.6.0", false))).await;
         let (code, _) = request_install(&cfg, br#"{"version":"v7.7.7"}"#).await;
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn a_second_install_within_the_cooldown_is_refused() {
-        let (cfg, dir) = setup("cool", Some(status_text("0.6.0", true))).await;
+        let (cfg, _dir) = setup("cool", Some(status_text("0.6.0", true))).await;
         let gate = Cooldown::new(std::time::Duration::from_secs(30));
         let (code, _) = queue_install(&cfg, &gate, b"").await;
         assert_eq!(code, StatusCode::ACCEPTED);
@@ -1045,12 +1035,11 @@ mod tests {
         assert_eq!(code, StatusCode::BAD_REQUEST);
         let (code, _) = queue_install(&cfg, &fresh, b"").await;
         assert_eq!(code, StatusCode::ACCEPTED);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn channel_words_match_the_root_side() {
-        let (mut cfg, dir) = setup("words", None).await;
+        let (mut cfg, _dir) = setup("words", None).await;
         for (word, want) in [
             ("prerelease", true),
             ("pre", true),
@@ -1062,7 +1051,6 @@ mod tests {
             cfg.update.channel = word.into();
             assert_eq!(show_prerelease(&cfg).await, want, "{word}");
         }
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1089,7 +1077,6 @@ mod tests {
             left.push(e.file_name().to_string_lossy().into_owned());
         }
         assert!(left.iter().all(|n| !n.ends_with(".tmp")), "{left:?}");
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1100,11 +1087,10 @@ mod tests {
             "releases": [{"tag": format!("v{installed}"), "prerelease": false}],
         })
         .to_string();
-        let (cfg, dir) = setup("same", Some(status)).await;
+        let (cfg, _dir) = setup("same", Some(status)).await;
         let body = json!({"version": format!("v{installed}")}).to_string();
         let (code, msg) = request_install(&cfg, body.as_bytes()).await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{msg}");
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1135,7 +1121,6 @@ mod tests {
         );
         tokio::fs::write(&cfg.update_prefs_file, "{").await.unwrap();
         assert!(!show_prerelease(&cfg).await);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     async fn raw(
@@ -1252,12 +1237,11 @@ mod tests {
             202
         );
         assert_eq!(http(addr, "POST", "/api/update", true, "").await.0, 429);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn hostile_bodies_are_refused_before_anything_is_written() {
-        let (cfg, dir) = setup("hostile", Some(status_text("0.6.0", true))).await;
+        let (cfg, _dir) = setup("hostile", Some(status_text("0.6.0", true))).await;
         for bad in [
             &b"{\"show_prerelease\":true,\"x\":1}"[..],
             br#"{"show_prerelease":"true"}"#,
@@ -1313,7 +1297,6 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert!(!cfg.update.request_file.exists());
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[test]
@@ -1402,7 +1385,6 @@ mod tests {
             200
         );
         assert_eq!(http_ct(addr, "POST", "/api/update", None, "").await, 202);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     fn status_with_check() -> String {
@@ -1418,20 +1400,18 @@ mod tests {
     #[tokio::test]
     async fn check_needs_the_status_file_and_the_check_feature() {
         let gate = || Cooldown::new(std::time::Duration::ZERO);
-        let (cfg, dir) = setup("chk-none", None).await;
+        let (cfg, _dir) = setup("chk-none", None).await;
         let (code, _) = queue_check(&cfg, &gate(), b"").await;
         assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
         assert!(!check_file(&cfg).exists());
-        let _ = tokio::fs::remove_dir_all(dir).await;
 
-        let (cfg, dir) = setup("chk-old", Some(status_text("0.6.0", true))).await;
+        let (cfg, _dir) = setup("chk-old", Some(status_text("0.6.0", true))).await;
         let (code, msg) = queue_check(&cfg, &gate(), b"").await;
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{msg}");
         assert!(!check_file(&cfg).exists());
         assert_eq!(status_json(&cfg).await["check_now"], false);
-        let _ = tokio::fs::remove_dir_all(dir).await;
 
-        let (cfg, dir) = setup("chk-ok", Some(status_with_check())).await;
+        let (cfg, _dir) = setup("chk-ok", Some(status_with_check())).await;
         assert_eq!(status_json(&cfg).await["check_now"], true);
         assert_eq!(status_json(&cfg).await["check_pending"], false);
         let (code, text) = queue_check(&cfg, &gate(), b" \n").await;
@@ -1450,12 +1430,11 @@ mod tests {
         assert_eq!(status_json(&cfg).await["check_pending"], true);
         let (code, _) = queue_check(&cfg, &gate(), b"").await;
         assert_eq!(code, StatusCode::ACCEPTED);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn check_refuses_a_body() {
-        let (cfg, dir) = setup("chk-body", Some(status_with_check())).await;
+        let (cfg, _dir) = setup("chk-body", Some(status_with_check())).await;
         let gate = Cooldown::new(std::time::Duration::from_secs(30));
         for bad in [&b"{}"[..], br#"{"version":"v9.0.0"}"#, b"x", b"\0"] {
             let (code, _) = queue_check(&cfg, &gate, bad).await;
@@ -1463,12 +1442,11 @@ mod tests {
         }
         assert!(!check_file(&cfg).exists());
         assert_eq!(queue_check(&cfg, &gate, b"").await.0, StatusCode::ACCEPTED);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn a_check_inside_the_cooldown_reuses_the_last_answer() {
-        let (cfg, dir) = setup("chk-cool", Some(status_with_check())).await;
+        let (cfg, _dir) = setup("chk-cool", Some(status_with_check())).await;
         let gate = Cooldown::new(CHECK_COOLDOWN);
         assert_eq!(queue_check(&cfg, &gate, b"").await.0, StatusCode::ACCEPTED);
         tokio::fs::remove_file(check_file(&cfg)).await.unwrap();
@@ -1486,12 +1464,11 @@ mod tests {
             queue_install(&cfg, &install_gate, b"").await.0,
             StatusCode::ACCEPTED
         );
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn a_hostile_checked_at_is_not_echoed() {
-        let (cfg, dir) = setup("chk-ts", None).await;
+        let (cfg, _dir) = setup("chk-ts", None).await;
         let mut v: Value = serde_json::from_str(&status_with_check()).unwrap();
         v["checked_at"] = json!("<img src=x onerror=alert(1)>");
         tokio::fs::write(&cfg.update.status_file, v.to_string())
@@ -1503,7 +1480,6 @@ mod tests {
             serde_json::from_str::<Value>(&text).unwrap()["checked_at"],
             Value::Null
         );
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1574,6 +1550,77 @@ mod tests {
             serde_json::from_str::<Value>(&body).unwrap()["requested"],
             false
         );
-        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[test]
+    fn a_cooldown_counts_whole_seconds_up() {
+        let gate = Cooldown::new(std::time::Duration::from_secs(30));
+        assert_eq!(gate.remaining(), None);
+        gate.mark();
+        assert_eq!(gate.remaining(), Some(30));
+    }
+
+    #[test]
+    fn either_release_field_means_the_status_lists_releases() {
+        assert!(view(&json!({"releases": []})).lists_releases);
+        assert!(view(&json!({"latest_stable": "v9.0.0"})).lists_releases);
+        assert!(!view(&json!({})).lists_releases);
+    }
+
+    #[tokio::test]
+    async fn the_pending_version_is_never_a_truncated_tag() {
+        let (cfg, _dir) = setup("pending", None).await;
+        let path = &cfg.update.request_file;
+        let longest = format!("v1.0.0-{}", "a".repeat(MAX_TAG_BYTES - 7));
+        tokio::fs::write(path, &longest).await.unwrap();
+        assert_eq!(pending_version(path).await, Some(longest.clone()));
+        tokio::fs::write(path, format!("{longest}b")).await.unwrap();
+        assert_eq!(pending_version(path).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_cannot_be_written_is_a_server_error() {
+        let (mut cfg, dir) = setup("unwritable", Some(status_with_check())).await;
+        cfg.update.request_file = dir.join("missing").join("update-request");
+        assert_eq!(
+            request_install(&cfg, b"").await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let gate = Cooldown::new(std::time::Duration::ZERO);
+        assert_eq!(
+            queue_check(&cfg, &gate, b"").await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[tokio::test]
+    async fn the_body_limit_is_inclusive_on_both_write_routes() {
+        let (cfg, dir) = setup("limit", Some(status_with_check())).await;
+        let (addr, _trigger) = start(&cfg, &dir).await;
+        for path in ["/api/update", "/api/update/check"] {
+            let over = " ".repeat(MAX_BODY_BYTES + 1);
+            assert_eq!(http(addr, "POST", path, true, &over).await.0, 413, "{path}");
+            let full = " ".repeat(MAX_BODY_BYTES);
+            assert_eq!(http(addr, "POST", path, true, &full).await.0, 202, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_preferences_are_answered_as_json() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (cfg, dir) = setup("prefs-type", None).await;
+        let (addr, _trigger) = start(&cfg, &dir).await;
+        let body = r#"{"show_prerelease":true}"#;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "PUT /api/update/prefs HTTP/1.1\r\nhost: {addr}\r\nx-cuemix-update: 1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        let out = out.to_ascii_lowercase();
+        assert!(out.starts_with("http/1.1 200"), "{out}");
+        assert!(out.contains("content-type: application/json"), "{out}");
     }
 }

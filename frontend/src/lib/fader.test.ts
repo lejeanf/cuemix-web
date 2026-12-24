@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dbToPos, gainToPos, posToDb, posToGain, trimDbToPos, trimPosToDb, volKnobFromNorm, volKnobToNorm } from './fader';
+import { DSP_LIMITS } from './protocol';
+import { clamp } from './validate';
 import knob from '../../../design/vectors/volume-knob.json';
 
 describe('fader law parity with Rust', () => {
@@ -42,5 +44,24 @@ describe('volume knob curve (design/vectors/volume-knob.json)', () => {
     }
     expect(volKnobToNorm(-Infinity, -100)).toBe(0);
     expect(volKnobToNorm(6, -100)).toBe(1);
+  });
+});
+
+describe('non-finite input', () => {
+  const bad = [NaN, Infinity, -Infinity];
+
+  it.each(bad)('%s never yields a level above silence', (v) => {
+    expect(posToGain(v)).toBe(0);
+    expect(posToDb(v)).toBe(-Infinity);
+    expect(gainToPos(v)).toBe(0);
+    expect(dbToPos(v)).toBe(0);
+    expect(trimDbToPos(v)).toBe(0);
+    expect(trimPosToDb(v, -100)).toBe(-100);
+    expect(volKnobToNorm(v, -100)).toBe(0);
+    expect(volKnobFromNorm(v, -100)).toBe(-100);
+  });
+
+  it.each(bad)('%s clamps to the low end of every range', (v) => {
+    for (const range of Object.values(DSP_LIMITS)) expect(clamp(v, range)).toBe(range[0]);
   });
 });

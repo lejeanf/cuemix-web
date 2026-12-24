@@ -1043,9 +1043,9 @@ fn volume_channel(param: &Param) -> Option<PowerChannel> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presets::test_dir;
+    use crate::test_tmp::{test_dir, TestDir};
 
-    async fn setup(tag: &str) -> (EngineHandle, DeviceLink, PathBuf) {
+    async fn setup(tag: &str) -> (EngineHandle, DeviceLink, TestDir) {
         let dir = test_dir("engine", tag);
         let cfg = EngineConfig::for_dir(Topology::default(), &dir);
         let (h, l, _task) = start(cfg).await;
@@ -1061,7 +1061,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_broadcasts_and_forwards() {
-        let (h, mut link, dir) = setup("set").await;
+        let (h, mut link, _dir) = setup("set").await;
         let mut rx = h.subscribe();
         let o = Origin::Web(1);
         h.command(
@@ -1111,7 +1111,6 @@ mod tests {
             Some(Param::MainVol { db: -6.0 }),
             "mapped params are forwarded with their effective value"
         );
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1161,7 +1160,6 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(next(&mut rx).await.event, ServerEvent::Session(_)));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1214,7 +1212,6 @@ mod tests {
         let env = next(&mut rx).await;
         assert!(matches!(env.event, ServerEvent::Error { .. }));
         assert!(env.is_for(o) && !env.is_for(Origin::Web(4)));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1316,12 +1313,11 @@ mod tests {
             next(&mut rx).await.event,
             ServerEvent::Error { .. }
         ));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn errors_go_only_to_origin() {
-        let (h, _link, dir) = setup("err").await;
+        let (h, _link, _dir) = setup("err").await;
         let mut rx = h.subscribe();
         let o = Origin::Web(7);
         h.command(o, Command::Set(Param::Phantom { ch: 99, on: true }))
@@ -1331,12 +1327,11 @@ mod tests {
         assert!(matches!(env.event, ServerEvent::Error { .. }));
         assert!(env.is_for(o));
         assert!(!env.is_for(Origin::Web(8)));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn preset_cycle_and_modified_flag() {
-        let (h, mut link, dir) = setup("preset").await;
+        let (h, mut link, _dir) = setup("preset").await;
         let mut rx = h.subscribe();
         let o = Origin::System;
         h.command(
@@ -1409,12 +1404,11 @@ mod tests {
         assert!(sent.iter().all(props::is_mapped));
         // No device identified (demo): the whole mapped state is sent.
         assert!(sent.iter().any(|p| matches!(p, Param::MixVol { .. })));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn recall_with_an_identified_device_sends_only_the_difference() {
-        let (h, mut link, dir) = setup("recall-diff").await;
+        let (h, mut link, _dir) = setup("recall-diff").await;
         let mut rx = h.subscribe();
         let o = Origin::System;
         link.events
@@ -1459,12 +1453,11 @@ mod tests {
             sent.push(p);
         }
         assert_eq!(sent, vec![Param::Mono { on: false }]);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn identified_device_reshapes_state_and_reaches_the_session() {
-        let (h, link, dir) = setup("ident").await;
+        let (h, link, _dir) = setup("ident").await;
         let mut rx = h.subscribe();
         let topology = Topology {
             mixes: 2,
@@ -1506,12 +1499,11 @@ mod tests {
             panic!("session")
         };
         assert_eq!(session.device, None);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn hardware_sync_and_changes_are_not_echoed_to_device() {
-        let (h, mut link, dir) = setup("hw").await;
+        let (h, mut link, _dir) = setup("hw").await;
         let mut rx = h.subscribe();
         h.command(Origin::System, Command::Set(Param::Dim { on: true }))
             .await
@@ -1560,12 +1552,11 @@ mod tests {
         let init = h.initial_events().await.unwrap();
         // Snapshot, labels, presets, power, speaker plug, OSC settings.
         assert_eq!(init.len(), 6);
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn patch_is_broadcast_once_replayed_and_cleared_in_demo() {
-        let (h, link, dir) = setup("patch").await;
+        let (h, link, _dir) = setup("patch").await;
         let mut rx = h.subscribe();
         let table = vec![46, 47, 78, 79];
         link.events
@@ -1624,7 +1615,6 @@ mod tests {
                 sources: Vec::new()
             }
         );
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -1665,6 +1655,44 @@ mod tests {
             next(&mut rx).await.event,
             ServerEvent::Error { .. }
         ));
-        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
+    #[tokio::test]
+    async fn deleting_a_hidden_preset_rewrites_the_saved_simple_view_list() {
+        let (h, _link, dir) = setup("delhidden").await;
+        let mut rx = h.subscribe();
+        let o = Origin::Web(3);
+        async fn presets_ev(rx: &mut broadcast::Receiver<Envelope>) {
+            while !matches!(next(rx).await.event, ServerEvent::Presets { .. }) {}
+        }
+        for n in ["A", "B", "C"] {
+            h.command(o, Command::SavePreset { name: n.into() })
+                .await
+                .unwrap();
+            presets_ev(&mut rx).await;
+        }
+        for n in ["A", "B"] {
+            h.command(
+                o,
+                Command::SetPresetInSimple {
+                    name: n.into(),
+                    show: false,
+                },
+            )
+            .await
+            .unwrap();
+            presets_ev(&mut rx).await;
+        }
+        let store = crate::presets::PresetStore::new(dir.join("presets"));
+        h.command(o, Command::DeletePreset { name: "A".into() })
+            .await
+            .unwrap();
+        presets_ev(&mut rx).await;
+        assert_eq!(store.load_hidden().await.unwrap(), vec!["B"]);
+        h.command(o, Command::DeletePreset { name: "B".into() })
+            .await
+            .unwrap();
+        presets_ev(&mut rx).await;
+        assert!(store.load_hidden().await.unwrap().is_empty());
     }
 }

@@ -1491,7 +1491,7 @@ mod tests {
 
     #[tokio::test]
     async fn settings_round_trip_on_disk() {
-        let dir = std::env::temp_dir().join(format!("cuemix-plug-{}", std::process::id()));
+        let dir = crate::test_tmp::test_dir("plug", "settings");
         let path = dir.join("speaker-plug.json");
         assert_eq!(load_settings(&path).await.unwrap(), None);
         let s = SpeakerPlugSettings {

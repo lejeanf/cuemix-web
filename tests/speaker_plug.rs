@@ -1,7 +1,11 @@
+mod support;
+
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use support::tmp::{test_dir, TestDir};
 
 use cuemix_web::engine::{
     self, shutdown_channel, DeviceEvent, DeviceLink, EngineConfig, EngineHandle, Envelope, Origin,
@@ -99,14 +103,8 @@ struct Rig {
     h: EngineHandle,
     link: DeviceLink,
     rx: broadcast::Receiver<Envelope>,
-    dir: std::path::PathBuf,
+    dir: TestDir,
     shelly: Arc<Shelly>,
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
 }
 
 impl Rig {
@@ -122,7 +120,7 @@ impl Rig {
     ) -> Self {
         let (addr, shelly) = fake_shelly().await;
         shelly.wall(true);
-        let dir = std::env::temp_dir().join(format!("cuemix-plug-{tag}-{}", std::process::id()));
+        let dir = test_dir("plug", tag);
         let mut cfg = EngineConfig::for_dir(Topology::default(), &dir);
         cfg.speaker_plug = SpeakerPlugSettings {
             enabled: true,

@@ -365,7 +365,7 @@ pub async fn start_bridge(file: &Path, net: &Network) -> Result<Startup> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presets::test_dir;
+    use crate::test_tmp::test_dir;
     use std::net::Ipv4Addr;
 
     fn s(listen: &str, targets: &[&str]) -> OscSettings {
@@ -591,7 +591,6 @@ mod tests {
         assert_eq!(st.unresolved, vec!["no-such-host.invalid:9001"]);
         let e = st.error.unwrap_or_default();
         assert!(e.contains("no-such-host.invalid"), "{e}");
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -616,7 +615,6 @@ mod tests {
         assert!(!dir.join("osc.json.tmp").exists(), "no temporary file left");
         tokio::fs::write(&file, "not json").await.unwrap();
         assert!(load(&file).await.is_err());
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
@@ -660,7 +658,6 @@ mod tests {
         let st = start_bridge(&file, &net).await.unwrap();
         assert!(st.error.is_some());
         assert_eq!(st.settings, OscSettings::from_config(&net));
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     /// A UDP port that was free a moment ago on loopback.

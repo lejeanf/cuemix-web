@@ -154,7 +154,7 @@ The DSP drawer and the output EQ follow CueMix 5: a curve with draggable bands, 
 ```sh
 cd frontend && npm install
 npm run dev      # Vite dev server, proxies /ws and /api to 127.0.0.1:8080
-npm test         # vitest (incl. protocol.ts against design/vectors/protocol.json)
+npm test         # vitest: logic in Node, components (*.dom.test.ts) in jsdom
 npm run check    # svelte-check
 npm run build    # outputs frontend/dist (embedded into the binary)
 ```
